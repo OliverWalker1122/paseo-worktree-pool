@@ -1,0 +1,16 @@
+{
+  "id": "paseo-worktree-pool",
+  "name": "Worktree Pool",
+  "description": "Choose, reuse and manage persistent Git worktrees across Paseo workspaces.",
+  "translations": {
+    "zh-CN": {
+      "name": "工作树池",
+      "description": "在 Paseo 工作区之间选择、复用和管理常驻 Git 工作树。",
+      "media": ["assets/worktree-pool-zh-CN.png"]
+    }
+  },
+  "requirements": {
+    "paseo": ">=0.21.2"
+  },
+  "media": ["assets/worktree-pool-en.png"]
+}
