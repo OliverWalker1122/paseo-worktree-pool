@@ -82,11 +82,13 @@ export default function contribute(
     root: string,
     task: (config: Awaited<ReturnType<typeof store.get>>) => Promise<T>,
   ) {
-    const result = await mutex.runExclusive(root, async () =>
-      task(await store.get(root)),
-    );
-    watch.changed();
-    return result;
+    try {
+      return await mutex.runExclusive(root, async () =>
+        task(await store.get(root)),
+      );
+    } finally {
+      watch.changed();
+    }
   }
   server.handle(getProjectState, async (input, { paseo }) => {
     const deadline = Date.now() + 1500;

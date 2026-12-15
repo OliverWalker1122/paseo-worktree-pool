@@ -284,6 +284,7 @@ function ProjectManager({
     onError: (error) => {
       setPendingOrder(null);
       toast.error(t("failed") + " · " + error.message);
+      if (live === undefined) void query.refetch();
     },
   });
   const busy = action.isPending;

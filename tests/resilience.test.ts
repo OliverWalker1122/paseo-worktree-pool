@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,6 +13,7 @@ import {
   createPool,
   getProjectState,
   poolWatch,
+  resolveDirty,
   setProjectConfig,
   type ProjectPoolSummaryDto,
 } from "../shared/contracts";
@@ -335,3 +336,88 @@ test(
     assert.equal(peak, 2);
   },
 );
+
+test("discard_and_release tolerates unremovable empty dirs, rethrows when untracked files remain, and still publishes watch updates on failure", async (t) => {
+  if (process.getuid?.() === 0) {
+    t.skip("requires non-root user for chmod read-only directory test");
+    return;
+  }
+  const { rpc, key, pool, paseo, handlers, state } = await fixture(t);
+  const emptyParent = join(pool.path, ".tmp-empty");
+  const stuckParent = join(pool.path, ".tmp-stuck");
+  t.after(async () => {
+    await chmod(emptyParent, 0o755).catch(() => {});
+    await chmod(stuckParent, 0o755).catch(() => {});
+  });
+
+  // Case 1: unremovable empty dir (e.g. root-owned Docker temp dir) ->
+  // git clean -fd deletes normal untracked files and exits non-zero only on the empty dir;
+  // git status is clean so discard_and_release detaches to main cleanly.
+  await git(pool.path, "checkout", "-b", "wt/stuck-branch");
+  await mkdir(join(emptyParent, "inner"), { recursive: true });
+  await chmod(emptyParent, 0o555);
+  await writeFile(join(pool.path, "note.txt"), "discard me");
+  assert.equal((await state()).status, "dirty");
+  await rpc(resolveDirty, {
+    ...key,
+    action: "discard_and_release",
+    confirmDiscard: true,
+  });
+  const released = await state();
+  assert.equal(released.status, "free");
+  assert.equal(released.branch, null);
+  await chmod(emptyParent, 0o755);
+  await rm(emptyParent, { recursive: true, force: true });
+
+  // Case 2: unremovable dir containing a real untracked file ->
+  // git reset resets tracked edits, git clean fails with Permission denied,
+  // discard_and_release rethrows AND mutate's finally publishes the updated watch state.
+  await writeFile(join(pool.path, "README"), "tracked edit");
+  await git(pool.path, "add", "README");
+  await git(pool.path, "commit", "-m", "seed tracked");
+  await writeFile(join(pool.path, "README"), "modified tracked");
+  await mkdir(stuckParent, { recursive: true });
+  await writeFile(join(stuckParent, "stuck.txt"), "cannot remove");
+  await chmod(stuckParent, 0o555);
+
+  let receive!: (projects: ProjectPoolSummaryDto[]) => void;
+  const next = () =>
+    new Promise<ProjectPoolSummaryDto[]>((resolve) => {
+      receive = resolve;
+    });
+  const initial = next();
+  const stop = handlers.get(poolWatch.name)!(
+    {},
+    {
+      paseo,
+      push: async (data: unknown) => {
+        receive(poolWatch.event.parse(data).projects);
+      },
+    },
+  );
+  t.after(stop);
+  const before = (await initial)[0].pools[0];
+  assert.equal(before.dirtyFileCount, 2);
+
+  const afterFailure = next();
+  await assert.rejects(
+    rpc(resolveDirty, {
+      ...key,
+      action: "discard_and_release",
+      confirmDiscard: true,
+    }),
+    /Permission denied|failed to remove/i,
+  );
+  const updated = (await afterFailure)[0].pools[0];
+  assert.equal(updated.status, "dirty");
+  assert.equal(updated.dirtyFileCount, 1);
+  assert.deepEqual(updated.dirtyFiles, [".tmp-stuck"]);
+
+  await chmod(stuckParent, 0o755);
+  await rpc(resolveDirty, {
+    ...key,
+    action: "discard_and_release",
+    confirmDiscard: true,
+  });
+  assert.equal((await state()).status, "free");
+});

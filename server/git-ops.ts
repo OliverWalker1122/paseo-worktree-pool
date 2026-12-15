@@ -424,7 +424,13 @@ export async function releaseDirty(
   await commit(path, base);
   if (discard) {
     await git(path, "reset", "--hard", "HEAD");
-    await git(path, "clean", "-fd");
+    try {
+      await git(path, "clean", "-fd");
+    } catch (error) {
+      // Unremovable empty directories (e.g. root-owned temp dirs) do not make
+      // the worktree dirty; rethrow only if tracked/untracked files remain.
+      if (await git(path, "status", "--porcelain=v1", "-unormal")) throw error;
+    }
   } else {
     const state = await inspectPoolGitState(path, base);
     if (!state.branch && state.unmergedCount) {
