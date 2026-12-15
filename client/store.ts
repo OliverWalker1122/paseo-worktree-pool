@@ -107,6 +107,132 @@ export function createPoolStore() {
   };
 }
 
+export interface PoolWatchHandle {
+  readonly ready: Promise<void>;
+  release: () => Promise<void> | void;
+}
+
+export type PoolWatchSubscribe = (
+  onEvent: (event: Event) => void,
+  options: { onClosed: () => void },
+) => PoolWatchHandle;
+
+export function connectPoolWatch(
+  store: Pick<
+    ReturnType<typeof createPoolStore>,
+    "getSnapshot" | "receive" | "disconnect"
+  >,
+  subscribe: PoolWatchSubscribe,
+  options: {
+    baseDelayMs?: number;
+    maxDelayMs?: number;
+    setTimeout?: typeof globalThis.setTimeout;
+    clearTimeout?: typeof globalThis.clearTimeout;
+  } = {},
+) {
+  const baseDelayMs = options.baseDelayMs ?? 1000;
+  const maxDelayMs = options.maxDelayMs ?? 15_000;
+  const scheduleTimer = options.setTimeout ?? globalThis.setTimeout;
+  const cancelTimer = options.clearTimeout ?? globalThis.clearTimeout;
+  let generation = 0;
+  let attempt = 0;
+  let disposed = false;
+  let active: PoolWatchHandle | null = null;
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+
+  function clearRetry() {
+    if (timer !== undefined) {
+      cancelTimer(timer);
+      timer = undefined;
+    }
+  }
+
+  function releaseHandle(handle: PoolWatchHandle | null) {
+    if (!handle) return Promise.resolve();
+    try {
+      return Promise.resolve(handle.release()).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  function schedule() {
+    if (disposed || timer !== undefined) return;
+    const delay = Math.min(
+      maxDelayMs,
+      baseDelayMs * 2 ** Math.min(attempt, 10),
+    );
+    attempt++;
+    timer = scheduleTimer(() => {
+      timer = undefined;
+      connect();
+    }, delay);
+  }
+
+  function connect() {
+    if (disposed) return;
+    clearRetry();
+    const previous = active;
+    active = null;
+    void releaseHandle(previous);
+    const current = ++generation;
+    let settled = false;
+    let handle: PoolWatchHandle | null = null;
+
+    const fail = () => {
+      if (disposed || current !== generation || settled) return;
+      settled = true;
+      if (active === handle) active = null;
+      void releaseHandle(handle);
+      store.disconnect();
+      schedule();
+    };
+
+    try {
+      handle = subscribe(
+        (event) => {
+          if (disposed || current !== generation || settled) return;
+          attempt = 0;
+          store.receive(event);
+        },
+        { onClosed: fail },
+      );
+    } catch {
+      fail();
+      return;
+    }
+
+    if (disposed || current !== generation || settled) {
+      void releaseHandle(handle);
+      return;
+    }
+
+    active = handle;
+    void Promise.resolve(handle.ready).catch(fail);
+  }
+
+  connect();
+
+  return {
+    reconnect() {
+      if (disposed) return;
+      if (active && timer === undefined && !store.getSnapshot()?.offline)
+        return;
+      attempt = 0;
+      connect();
+    },
+    async release() {
+      if (disposed) return;
+      disposed = true;
+      generation++;
+      clearRetry();
+      const current = active;
+      active = null;
+      await releaseHandle(current);
+    },
+  };
+}
+
 export const PoolContext = createContext<ReturnType<
   typeof createPoolStore
 > | null>(null);

@@ -74,13 +74,18 @@ function render(screen: string, pools: PoolDto[], options: Props = {}) {
     workspaceId: "local",
     close: () => calls.push("close"),
     openSettings: () => calls.push("settings"),
+    reconnect: () => calls.push("reconnect"),
     run: (fn: Function) => fn(),
     pools,
     dialog: { kind: "more", poolId: "p" },
     ...options,
   };
   const doubles: Props = {
-    react: { useState: (v: unknown) => [v, () => {}], useEffect: () => {} },
+    react: {
+      useState: (v: unknown) => [v, () => {}],
+      useEffect: () => {},
+      useRef: (v: unknown) => ({ current: v }),
+    },
     "react-native": { View: "View" },
     "@getpaseo/plugin/client": {
       useWorkspace: () => ({
@@ -127,7 +132,11 @@ function render(screen: string, pools: PoolDto[], options: Props = {}) {
       useT: () => (key: keyof typeof messages.en, args: Props) =>
         messages["zh-CN"][key].replace(/{{(\w+)}}/g, (_, k) => String(args[k])),
     },
-    "./store": { ...load("./store"), usePools: (fn: Function) => fn(snapshot) },
+    "./store": {
+      ...load("./store"),
+      usePools: (fn: Function) =>
+        fn(options.offline ? { ...snapshot, offline: true } : snapshot),
+    },
     "./WorkspaceBadge": {
       useWorkspacePool: (id: string) => snapshot.byOwner.get(id),
     },
@@ -279,6 +288,15 @@ test("orphan return actions target only the borrowed owner, close without disk r
   });
   await popover.button("归还工作树")!.onPress();
   assert.deepEqual(popover.calls, [release, "close"]);
+
+  const offlineManager = render("PoolManagerScreen", [pool], { offline: true });
+  assert.ok(
+    offlineManager.nodes.some(
+      (n) => n.children === "实时更新已断开，正在自动重连…",
+    ),
+  );
+  offlineManager.button("刷新")!.onPress();
+  assert.deepEqual(offlineManager.calls, ["reconnect", "refetch"]);
 });
 
 test("PluginModal bridges Theme and PoolContext inside Modal.Content across mobile portals", () => {

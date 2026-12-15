@@ -29,6 +29,7 @@ import { messages } from "../shared/i18n";
 import { translations } from "../client/locale";
 import {
   choiceMetadata,
+  connectPoolWatch,
   createPoolStore,
   indexSnapshot,
   matchWorkspacePool,
@@ -722,4 +723,126 @@ test("pending origin label and dirty file preview format cleanly and disambiguat
     "invoice-history.js",
   );
   assert.equal(dirtyFilesPreview([], 0, t, 2), null);
+});
+
+test("connectPoolWatch reconnects with capped exponential backoff, ignores stale handles and supports manual reconnect", async () => {
+  const store = createPoolStore();
+  const scheduled: Array<{ id: number; delay: number; run: () => void }> = [];
+  let nextTimerId = 1;
+  const setTimer = ((fn: () => void, delay = 0) => {
+    const id = nextTimerId++;
+    scheduled.push({ id, delay, run: fn });
+    return id as unknown as ReturnType<typeof globalThis.setTimeout>;
+  }) as typeof globalThis.setTimeout;
+  const clearTimer = ((id: ReturnType<typeof globalThis.setTimeout>) => {
+    const idx = scheduled.findIndex((item) => item.id === (id as unknown));
+    if (idx >= 0) scheduled.splice(idx, 1);
+  }) as typeof globalThis.clearTimeout;
+
+  type FakeConn = {
+    onEvent: (event: { projects: ProjectPoolSummaryDto[] }) => void;
+    onClosed: () => void;
+    rejectReady: (err: Error) => void;
+    released: number;
+  };
+  const conns: FakeConn[] = [];
+  let mode: "normal" | "syncClose" | "throw" = "normal";
+
+  const watch = connectPoolWatch(
+    store,
+    (onEvent, { onClosed }) => {
+      if (mode === "throw") {
+        mode = "normal";
+        throw new Error("host offline");
+      }
+      let rejectReady!: (err: Error) => void;
+      const ready = new Promise<void>((_, reject) => {
+        rejectReady = reject;
+      });
+      const conn: FakeConn = { onEvent, onClosed, rejectReady, released: 0 };
+      conns.push(conn);
+      if (mode === "syncClose") {
+        mode = "normal";
+        onClosed();
+      }
+      return {
+        ready,
+        release: () => {
+          conn.released++;
+        },
+      };
+    },
+    {
+      baseDelayMs: 1000,
+      maxDelayMs: 15_000,
+      setTimeout: setTimer,
+      clearTimeout: clearTimer,
+    },
+  );
+
+  // Initial connection goes live; manual reconnect is a no-op while healthy.
+  assert.equal(conns.length, 1);
+  conns[0].onEvent({ projects: [project] });
+  assert.equal(store.getSnapshot()?.offline, false);
+  watch.reconnect();
+  assert.equal(conns.length, 1);
+
+  // Disconnect triggers offline + 1000ms retry; ready.catch on same attempt must not double-schedule.
+  conns[0].onClosed();
+  conns[0].rejectReady(new Error("closed"));
+  await Promise.resolve();
+  assert.equal(store.getSnapshot()?.offline, true);
+  assert.equal(conns[0].released, 1);
+  assert.deepEqual(
+    scheduled.map((t) => t.delay),
+    [1000],
+  );
+
+  // Backoff progresses 1s -> 2s -> 4s -> 8s -> 15s -> 15s across consecutive failures
+  // including synchronous throw and synchronous onClosed.
+  const observedDelays: number[] = [];
+  for (const nextMode of [
+    "throw",
+    "syncClose",
+    "normal",
+    "normal",
+    "normal",
+  ] as const) {
+    mode = nextMode;
+    scheduled.shift()!.run();
+    if (nextMode === "normal") {
+      conns.at(-1)!.rejectReady(new Error("still down"));
+      await Promise.resolve();
+    }
+    observedDelays.push(scheduled[0].delay);
+  }
+  assert.deepEqual(observedDelays, [2000, 4000, 8000, 15_000, 15_000]);
+
+  // Manual reconnect cancels the 15s backoff immediately and resets attempt count.
+  watch.reconnect();
+  assert.equal(scheduled.length, 0);
+  const recovered = conns.at(-1)!;
+  const stale = conns[0];
+  stale.onEvent({ projects: [] });
+  assert.equal(store.getSnapshot()?.offline, true);
+
+  recovered.onEvent({ projects: [project] });
+  assert.equal(store.getSnapshot()?.offline, false);
+  assert.equal(store.getSnapshot()?.byId.size, 1);
+
+  // After recovering via a real event, the next disconnect starts back at 1000ms.
+  recovered.onClosed();
+  assert.equal(store.getSnapshot()?.offline, true);
+  assert.deepEqual(
+    scheduled.map((t) => t.delay),
+    [1000],
+  );
+
+  // Release clears pending timer and blocks late events.
+  await watch.release();
+  assert.equal(scheduled.length, 0);
+  watch.reconnect();
+  assert.equal(scheduled.length, 0);
+  recovered.onEvent({ projects: [project] });
+  assert.equal(store.getSnapshot()?.offline, true);
 });

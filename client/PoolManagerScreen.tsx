@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { View, Text, Pressable, Switch } from "react-native";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -83,7 +83,10 @@ export function PoolSidebar({
   );
 }
 
-type ManagerProps = PluginScreenProps & { openSettings: () => void };
+type ManagerProps = PluginScreenProps & {
+  openSettings: () => void;
+  reconnect?: () => void;
+};
 export function PoolManagerScreen(props: ManagerProps) {
   const { host, params } = props;
   return (
@@ -108,6 +111,24 @@ function Manager(props: ManagerProps) {
   const [choice, choose] = useState<string>();
   const [timedOut, setTimedOut] = useState(false);
   const offline = usePools((s) => s?.offline);
+  const wasOffline = useRef(false);
+  const latestProjects = useRef({
+    isError: projects.isError,
+    refetch: projects.refetch,
+  });
+  latestProjects.current = {
+    isError: projects.isError,
+    refetch: projects.refetch,
+  };
+  useEffect(() => {
+    if (
+      wasOffline.current &&
+      offline === false &&
+      latestProjects.current.isError
+    )
+      void latestProjects.current.refetch();
+    wasOffline.current = !!offline;
+  }, [offline]);
   const list = projects.data ?? [];
   const project = usePools((snapshot) =>
     resolveProject(list, choice, params, snapshot),
@@ -140,7 +161,10 @@ function Manager(props: ManagerProps) {
         <Button
           icon="RefreshCw"
           label={t("refresh")}
-          onPress={() => void projects.refetch()}
+          onPress={() => {
+            props.reconnect?.();
+            void projects.refetch();
+          }}
         />
       </Row>
     ) : !project ? (
@@ -167,6 +191,7 @@ function Manager(props: ManagerProps) {
 
 function ProjectManager({
   openSettings,
+  reconnect,
   projectId,
   host,
   layout,
@@ -207,6 +232,17 @@ function ProjectManager({
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
+  const wasOffline = useRef(false);
+  const latestQuery = useRef({
+    isError: query.isError,
+    refetch: query.refetch,
+  });
+  latestQuery.current = { isError: query.isError, refetch: query.refetch };
+  useEffect(() => {
+    if (wasOffline.current && !offline && latestQuery.current.isError)
+      void latestQuery.current.refetch();
+    wasOffline.current = offline;
+  }, [offline]);
   // An existing subscription can paint the rows before the initial disk RPC returns.
   const live = usePools((snapshot) => {
     if (!snapshot || snapshot.offline) return undefined;
@@ -266,7 +302,10 @@ function ProjectManager({
       icon="RefreshCw"
       label={t(query.isFetching ? "loading" : "refresh")}
       disabled={query.isFetching || busy}
-      onPress={() => void query.refetch()}
+      onPress={() => {
+        reconnect?.();
+        void query.refetch();
+      }}
     />
   );
   const createActions = (
@@ -426,7 +465,20 @@ function ProjectManager({
         maxWidth: 980,
       }}
     >
-      {offline && <Label tone="statusWarning">{t("offline")}</Label>}
+      {offline && (
+        <Row>
+          <Label tone="statusWarning">{t("offline")}</Label>
+          <Button
+            tone="quiet"
+            icon="RefreshCw"
+            label={t("refresh")}
+            onPress={() => {
+              reconnect?.();
+              void query.refetch();
+            }}
+          />
+        </Row>
+      )}
       <View
         style={{
           minWidth: 0,

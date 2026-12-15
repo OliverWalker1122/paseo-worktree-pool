@@ -7,7 +7,7 @@ import type {
   PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import { poolWatch } from "./shared/contracts";
-import { PoolContext, createPoolStore } from "./client/store";
+import { PoolContext, connectPoolWatch, createPoolStore } from "./client/store";
 import { Theme } from "./client/ui";
 import { translations, managerId } from "./client/locale";
 import { WorkspaceBadge } from "./client/WorkspaceBadge";
@@ -22,10 +22,9 @@ import { PoolSettingsScreen } from "./client/PoolSettingsScreen";
 
 export default function contribute(client: PluginClientContext) {
   const store = createPoolStore();
-  const watch = client.subscribe(poolWatch, {}, store.receive, {
-    onClosed: store.disconnect,
-  });
-  void watch.ready.catch(store.disconnect);
+  const watch = connectPoolWatch(store, (onEvent, options) =>
+    client.subscribe(poolWatch, {}, onEvent, options),
+  );
   const title = translations.message("title");
   const icon = "FolderGit2";
   const openSettings = () => client.openSettings("settings");
@@ -75,7 +74,11 @@ export default function contribute(client: PluginClientContext) {
       id: managerId,
       title,
       Component: bind((props: PluginScreenProps) => (
-        <PoolManagerScreen {...props} openSettings={openSettings} />
+        <PoolManagerScreen
+          {...props}
+          openSettings={openSettings}
+          reconnect={watch.reconnect}
+        />
       )),
     }),
     client.addCommandCenterItem({
