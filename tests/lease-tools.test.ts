@@ -94,6 +94,8 @@ test("Local guard appends once without waiting for metadata, respects prompt and
     "When a task requires repository edits",
     "leased worktree `path`",
     "every subagent working on that task",
+    "worktree_pool_lease({ title })",
+    "worktree_pool_release({ workspaceId })",
     "workspaceId",
     "allowDirty: true",
     returnTool,
@@ -104,6 +106,7 @@ test("Local guard appends once without waiting for metadata, respects prompt and
     "0 pool worktrees occupied",
     "When the user approves code changes",
     "every coding or review subagent dispatch",
+    "preferredPoolId?",
   ])
     assert.ok(!prompt.includes(removed), "unexpected stale phrase: " + removed);
   assert.ok(tool.description.includes("title"));

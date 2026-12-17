@@ -126,7 +126,7 @@ export class Hooks {
       const prompt =
         guard +
         (allowedTools.length === this.tools.length
-          ? " When a task requires repository edits, stay in this conversation and call `worktree_pool_lease` to borrow an isolated background worktree; make edits inside the leased worktree `path` or pass its `workspaceId` to every subagent working on that task. Keep holding the lease across follow-up turns while changes remain uncommitted or unmerged, and call `worktree_pool_release` once changes are merged or discarded (or with `allowDirty: true` to intentionally hand off pending changes for manual handling)."
+          ? " When a task requires repository edits, stay in this conversation and call `worktree_pool_lease({ title })` to borrow an isolated background worktree; make edits inside the leased worktree `path` or pass its `workspaceId` to every subagent working on that task. Keep holding the lease across follow-up turns while changes remain uncommitted or unmerged, and call `worktree_pool_release({ workspaceId })` once changes are merged or discarded (or with `allowDirty: true` to intentionally hand off pending changes for manual handling)."
           : " For repository edits, use the Worktree Pool button above the composer to create an independent pool workspace.");
       const prompts = request.appendSystemPrompt ?? [];
       return {
