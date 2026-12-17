@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1] - 2026-12-18
+
+- Automatically reconnect the `poolWatch` live subscription after host disconnects and offer manual reconnect from the manager screen.
+- Tolerate unremovable empty directories during discard-and-release and publish watch refreshes even when a mutation fails.
+- Simplified the local main-checkout guard prompt and lease/release tool descriptions: removed stale occupancy wording and extra approval friction, clarified both direct path edits and passing `workspaceId` to every subagent working on the task, kept minimal required call signatures (`worktree_pool_lease({ title })`, `worktree_pool_release({ workspaceId })`), and aligned release wording with merge checks.
+
+### 中文摘要
+
+- 宿主机断连后自动重连 `poolWatch` 实时订阅，并在管理页提供手动重连入口。
+- 丢弃并释放脏工作树时容错无法移除的空目录，且在写操作失败时仍刷新实时监听状态。
+- 精简主目录只读守卫提示词与租约工具描述：移除静态占位文案与多余审批摩擦，明确支持直接在租用路径修改或向该任务的全部子会话传递 `workspaceId`，保留最小必填调用签名并对齐合并检查语义。
+
 ## [0.1.0] - 2026-12-15
 
 Initial release of Worktree Pool for Paseo 0.21.2 and later.
