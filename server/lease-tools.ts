@@ -73,7 +73,7 @@ export function leaseTools(core: Reconciler, hooks: Hooks) {
     name: "worktree_pool_lease",
     title: "Borrow a worktree",
     description:
-      "Borrow a background worktree for an approved task. Requires a short title; returns { workspaceId, poolId, poolName, path, branch, reused }. Pass the returned workspaceId on every coding or review subagent dispatch. Reuses this conversation’s lease unless allowMultiple is true.",
+      "Borrow an isolated background worktree for a task that edits repository files. Requires a short title; returns { workspaceId, poolId, poolName, path, branch, reused }. Edit inside the returned path or pass workspaceId to every subagent working on the task. Reuses this conversation's lease unless allowMultiple is true.",
     input: leaseInput,
     execute(input, { agent, paseo, signal }) {
       return leaseMutex.runExclusive(agent.id, async () => {
@@ -188,7 +188,7 @@ export function leaseTools(core: Reconciler, hooks: Hooks) {
     name: "worktree_pool_release",
     title: "Return a worktree",
     description:
-      "Return a borrowed background workspace by workspaceId after all subagents finish and changes are committed/merged or discarded. Keep holding the lease across follow-up turns while changes remain uncommitted. Refuses worktrees with uncommitted or unmerged changes unless allowDirty is true (pending changes stay on disk).",
+      "Return a borrowed background workspace by workspaceId after subagents finish and changes are merged or discarded. Keep holding the lease across follow-up turns while changes remain uncommitted or unmerged. Refuses worktrees with uncommitted or unmerged changes unless allowDirty is true (pending changes stay on disk).",
     input: z.object({
       workspaceId: text.describe(
         "Required workspaceId returned by worktree_pool_lease.",

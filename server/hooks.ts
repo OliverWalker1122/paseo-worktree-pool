@@ -55,7 +55,7 @@ function describe(p: PoolDto) {
   ].join(" ");
 }
 const guard =
-  "Worktree Pool · This local main checkout is read-only (0 pool worktrees occupied). Answer questions, read files, plan, and run read-only research or ops checks freely. Never create, edit or delete repository files here. Never dispatch write-capable agents in this main workspace.";
+  "Worktree Pool · Keep this local main checkout clean and read-only: answer questions, read files, plan, and run read-only checks freely, but never create, edit, or delete repository files or dispatch write-capable subagents directly in this main checkout.";
 export class Hooks {
   private readonly tools;
   private readonly settledEffects = new Set<string>();
@@ -126,8 +126,8 @@ export class Hooks {
       const prompt =
         guard +
         (allowedTools.length === this.tools.length
-          ? " When the user approves code changes, stay in this conversation: call worktree_pool_lease({ title, branchName?, baseBranch?, preferredPoolId?, allowMultiple? }) (title is a required short task title, up to 120 chars; returns { workspaceId, poolId, poolName, path, branch, reused }) to borrow a background pooled workspace, pass that exact workspaceId on every coding or review subagent dispatch, keep holding that workspaceId across follow-up edits or while waiting for commit/merge approval, and call worktree_pool_release({ workspaceId }) only after changes are committed/merged or the task is finished (pass allowDirty: true only to hand off uncommitted/unmerged changes for manual handling)."
-          : " For implementation, use the Worktree Pool button above the composer to create an independent pool workspace.");
+          ? " When a task requires repository edits, stay in this conversation and call `worktree_pool_lease` to borrow an isolated background worktree; make edits inside the leased worktree `path` or pass its `workspaceId` to every subagent working on that task. Keep holding the lease across follow-up turns while changes remain uncommitted or unmerged, and call `worktree_pool_release` once changes are merged or discarded (or with `allowDirty: true` to intentionally hand off pending changes for manual handling)."
+          : " For repository edits, use the Worktree Pool button above the composer to create an independent pool workspace.");
       const prompts = request.appendSystemPrompt ?? [];
       return {
         ...request,

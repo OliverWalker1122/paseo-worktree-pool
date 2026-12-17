@@ -89,19 +89,26 @@ test("Local guard appends once without waiting for metadata, respects prompt and
   assert.equal(other, "other");
   for (const phrase of [
     "read-only",
-    "Never create, edit or delete",
-    "Never dispatch",
-    "every coding or review subagent dispatch",
+    "never create, edit, or delete",
+    "dispatch write-capable subagents",
+    "When a task requires repository edits",
+    "leased worktree `path`",
+    "every subagent working on that task",
     "workspaceId",
-    "worktree_pool_lease({ title, branchName?, baseBranch?, preferredPoolId?, allowMultiple? })",
-    "worktree_pool_release({ workspaceId })",
     "allowDirty: true",
-    "returns { workspaceId, poolId, poolName, path, branch, reused }",
     returnTool,
     toolName,
   ])
     assert.ok(prompt.includes(phrase), "missing prompt phrase: " + phrase);
+  for (const removed of [
+    "0 pool worktrees occupied",
+    "When the user approves code changes",
+    "every coding or review subagent dispatch",
+  ])
+    assert.ok(!prompt.includes(removed), "unexpected stale phrase: " + removed);
   assert.ok(tool.description.includes("title"));
+  assert.ok(!tool.description.includes("approved task"));
+  assert.ok(tool.description.includes("every subagent working on the task"));
   assert.ok(release.description.includes("workspaceId"));
   for (const key of [
     "title",
@@ -134,7 +141,7 @@ test("Local guard appends once without waiting for metadata, respects prompt and
   assert.deepEqual(partial.tools, [release]);
   assert.match(
     disabled.appendSystemPrompt[1],
-    /read-only.*Never dispatch.*independent pool workspace/,
+    /read-only.*dispatch write-capable subagents.*independent pool workspace/,
   );
   assert.ok(!disabled.appendSystemPrompt[1].includes(toolName));
   assert.equal(
