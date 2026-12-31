@@ -1,6 +1,6 @@
 {
   "name": "paseo-worktree-pool",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Choose, reuse and manage persistent Git worktrees across Paseo workspaces.",
   "license": "MIT",

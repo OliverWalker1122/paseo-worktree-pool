@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.3] - 2026-12-31
+
+- 将客户端和服务端对开发依赖 `@getpaseo/client` 的类型引用改为从插件 SDK（`@getpaseo/plugin/client` 与 `@getpaseo/plugin/server`）推导，修复无 `node_modules` 的干净目录、Git 来源和商店安装在 Paseo 0.23+ 下编译失败的问题。
+- 升级 `scripts/check.mjs` 静态审计，拦截运行时源码中的非白名单外部依赖导入，并跳过本地 `.worktrees/` 目录。
+
 ## [0.1.2] - 2026-12-31
 
 - 支持 Windows 原生 Git 路径、文件大小统计和 `cmd.exe` 启动及收尾命令。Windows 与 WSL 需要分别安装插件。
