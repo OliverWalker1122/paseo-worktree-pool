@@ -38,7 +38,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "SKIP_DOTENV=true DOTENV_CONFIG_PATH=/dev/null node --import tsx --test tests/*.test.ts",
+    "test": "node --import ./scripts/test-setup.mjs --import tsx --test \"tests/*.test.ts\"",
     "e2e": "node tests/e2e/live-paseo.test.mjs",
     "check": "node scripts/check.mjs && npm run typecheck && prettier --check . && npm test"
   },

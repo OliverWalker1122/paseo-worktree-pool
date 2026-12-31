@@ -3,7 +3,8 @@ import { lstat, readFile, readdir, rm } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { git, inside } from "./git-ops";
 import { absent } from "./registry-store";
-import { builds, diskUsage } from "./observability";
+import { ensureNotBuilding } from "./builds";
+import { diskUsage } from "./observability";
 import { LANGUAGE_PRESETS, type CacheRule } from "../shared/languages";
 import { defaultLanguages, type GlobalSettings } from "../shared/settings";
 
@@ -26,7 +27,14 @@ const protectedNames = new Set([
   "venv",
   "pyvenv.cfg",
 ]);
-const markers = new Set([".gitignore", "CACHEDIR.TAG"]);
+function skipEntry(name: string) {
+  const lower = name.toLowerCase();
+  return (
+    protectedNames.has(lower) ||
+    lower === ".gitignore" ||
+    lower === "cachedir.tag"
+  );
+}
 const incrementalHashRe = /^(.*)-([0-9a-zA-Z]{8,16})$/;
 const cargoHashFileRe = /^(.*)-([0-9a-f]{16})(\..+)?$/;
 const cargoHashDirRe = /^(.*)-([0-9a-f]{16})$/;
@@ -52,15 +60,9 @@ async function directory(root: string, path: string) {
   return true;
 }
 async function ignored(root: string, path: string) {
-  const rel = relative(root, path);
+  const rel = relative(root, path).split(sep).join("/");
   try {
-    await git(
-      root,
-      "check-ignore",
-      "-q",
-      "--",
-      join(rel, "__paseo_cache_probe__"),
-    );
+    await git(root, "check-ignore", "-q", "--", rel + "/__paseo_cache_probe__");
   } catch (e) {
     if ((e as { code: number }).code === 1) return false;
     throw e;
@@ -93,7 +95,8 @@ export async function discover(
     return caches;
   async function visit(parent: string, depth: number) {
     for (const entry of await readdir(parent, { withFileTypes: true })) {
-      if (!entry.isDirectory() || protectedNames.has(entry.name)) continue;
+      if (!entry.isDirectory() || protectedNames.has(entry.name.toLowerCase()))
+        continue;
       const match = rules.get(entry.name);
       if (
         match
@@ -134,7 +137,7 @@ async function cargoProfiles(root: string, targetDir: string) {
   for (const entry of await readdir(targetDir, { withFileTypes: true })) {
     if (
       !entry.isDirectory() ||
-      protectedNames.has(entry.name) ||
+      protectedNames.has(entry.name.toLowerCase()) ||
       entry.name === "tmp"
     )
       continue;
@@ -180,18 +183,18 @@ export async function eligibleCacheBytes(
   const caches = await discover(root, enabled);
   if (!caches.length) return null;
   let bytes = 0;
-  let measured = false;
+  let hasTarget = false;
   for (const cache of caches) {
     const targets = await cleanablePaths(root, cache);
     for (const target of targets) {
       const size = await diskUsage(target);
-      if (size === null) continue;
-      measured = true;
+      if (size === null) return null;
+      hasTarget = true;
       bytes += size;
       if (stopAt !== undefined && bytes >= stopAt) return bytes;
     }
   }
-  if (!measured) {
+  if (!hasTarget) {
     // Discovered an empty eligible cache directory; only threshold 0 qualifies.
     return stopAt === 0 ? 0 : null;
   }
@@ -237,7 +240,8 @@ async function subtreeActivity(
   let fileAtimeMs = stat.isFile() ? stat.atimeMs : 0;
   if (!stat.isDirectory()) return { mtimeMs, fileAtimeMs };
   const entries = await readdir(path, { withFileTypes: true });
-  if (entries.some((e) => protectedNames.has(e.name))) return null;
+  if (entries.some((e) => protectedNames.has(e.name.toLowerCase())))
+    return null;
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
     const child = join(path, entry.name);
@@ -261,7 +265,8 @@ async function hasFreshDescendant(
   if (stat.mtimeMs >= cutoff) return true;
   if (!stat.isDirectory()) return false;
   const entries = await readdir(path, { withFileTypes: true });
-  if (entries.some((e) => protectedNames.has(e.name))) return true;
+  if (entries.some((e) => protectedNames.has(e.name.toLowerCase())))
+    return true;
   for (const entry of entries) {
     if (entry.isSymbolicLink() || (cutoff === Infinity && entry.isFile()))
       continue;
@@ -285,9 +290,9 @@ export async function cleanArtifacts(
   enabled: Languages = defaultLanguages,
 ) {
   const caches = await discover(root, enabled);
+  if (caches.length) await ensureNotBuilding(root);
+  // 进程查询可能耗时数秒，删除前再核对工作树是否已被借用。
   await guard();
-  if (process.platform === "linux" && (await builds([root])).has(root))
-    throw Error("Build in progress");
   const all = scope === "all_caches";
   const cutoff = all ? Infinity : Date.now() - days * 86400000;
 
@@ -315,7 +320,7 @@ export async function cleanArtifacts(
   ) {
     if (!(await directory(root, dir)) || (await boundary(dir))) return;
     for (const name of await readdir(dir)) {
-      if (protectedNames.has(name) || markers.has(name)) continue;
+      if (skipEntry(name)) continue;
       const child = join(dir, name);
       if (!all && groups.includes(name)) await entries(child);
       else await removeUnit(child, directoriesOnly);
@@ -329,7 +334,7 @@ export async function cleanArtifacts(
     for (const entry of await readdir(crateDir, { withFileTypes: true })) {
       if (
         !entry.isDirectory() ||
-        protectedNames.has(entry.name) ||
+        protectedNames.has(entry.name.toLowerCase()) ||
         entry.name.endsWith("-working") ||
         !finalizedSessionRe.test(entry.name)
       )
@@ -375,7 +380,7 @@ export async function cleanArtifacts(
       activity: Activity;
     }[] = [];
     for (const name of await readdir(incDir)) {
-      if (protectedNames.has(name) || markers.has(name)) continue;
+      if (skipEntry(name)) continue;
       const child = join(incDir, name);
       const item = await info(child);
       if (!item?.isDirectory()) continue;
@@ -429,7 +434,7 @@ export async function cleanArtifacts(
     };
     const parsed: DepFile[] = [];
     for (const name of await readdir(depsDir)) {
-      if (protectedNames.has(name) || markers.has(name)) continue;
+      if (skipEntry(name)) continue;
       const child = join(depsDir, name);
       const item = await info(child);
       if (!item?.isFile()) continue;
@@ -456,9 +461,10 @@ export async function cleanArtifacts(
     const depInfos: DepFile[] = [];
 
     for (const file of parsed) {
-      if (file.ext === "" && file.nlink > 1) {
+      const binary = file.ext === "" || file.ext === ".exe";
+      if (binary && file.nlink > 1) {
         keptHashes.add(file.hash);
-      } else if (file.ext === "") {
+      } else if (binary) {
         const list = unlinkedBins.get(file.stem);
         if (list) list.push(file);
         else unlinkedBins.set(file.stem, [file]);
@@ -539,7 +545,7 @@ export async function cleanArtifacts(
       return;
     const hashed: { key: string; path: string; activity: Activity }[] = [];
     for (const name of await readdir(buildDir)) {
-      if (protectedNames.has(name) || markers.has(name)) continue;
+      if (skipEntry(name)) continue;
       const child = join(buildDir, name);
       const item = await info(child);
       if (!item?.isDirectory()) continue;
@@ -589,7 +595,7 @@ export async function cleanArtifacts(
     if (!(await directory(root, exDir)) || (await boundary(exDir))) return;
     const parsed: { key: string; path: string; activity: Activity }[] = [];
     for (const name of await readdir(exDir)) {
-      if (protectedNames.has(name) || markers.has(name)) continue;
+      if (skipEntry(name)) continue;
       const child = join(exDir, name);
       const item = await info(child);
       if (!item?.isFile() || item.nlink > 1) continue;

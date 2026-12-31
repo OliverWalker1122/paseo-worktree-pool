@@ -6,7 +6,7 @@ Solves slow cold rebuilds and runaway disk growth from throwaway worktrees, manu
 
 ## Set up a project
 
-Use Paseo 0.21.2 or later with a Linux daemon, Git, du and readable procfs. Use a Git project with at least one commit. No separate account or token is required.
+Use Paseo 0.21.2 or later with Git on Windows, macOS, Linux or WSL. Use a Git project with at least one commit. No separate account or token is required.
 
 1. Open Worktree Pool from the sidebar or Command Center and select a project.
 2. Add a named worktree and enable the pool, or scan for existing linked worktrees and import the selected ones. Import also enables the pool. Drag worktrees to set priority and optionally choose a default base.
@@ -34,11 +34,13 @@ Automatic expansion and cleanup default to off. Expansion defaults to eight work
 
 Detection of an active build stops cleanup, but some builds may go undetected. A recent descendant protects the entire unit during stale cleanup. Build detection also recognizes tools launched through Node, Bun and Python.
 
+Windows estimates file sizes, counts hard links once per tree and skips symbolic links and junctions. Other hosts use `du`. Windows CIM lacks working directories, so build indicators rely on paths in command lines. Cleanup stops if the probe fails or a standalone compiler cannot be located.
+
 ## Permissions and data
 
-The plugin runs with the daemon's permissions. It reads Git and Paseo state, measures disk use with `du`, manages branches and checkouts, and can delete eligible caches. By default it stores names, paths, notes and project settings in `~/.config/paseo-worktree-pool/registry.json`. Paseo stores global settings and can notify you of pending changes.
+The plugin runs with the daemon's permissions. It reads Git and Paseo state, measures disk use, manages branches and checkouts, and can delete eligible caches. By default it stores names, paths, notes and project settings in `~/.config/paseo-worktree-pool/registry.json`. Paseo stores global settings and can notify you of pending changes.
 
-Build detection reads Linux `/proc` for process names, arguments of matching tools and interpreters, and working directories of recognized builds. It never reads `environ`. Connected clients receive pool state including paths, branches, workspace titles and build tool names.
+Build detection uses `/proc` on Linux and WSL, `ps` and `lsof` on macOS, and PowerShell with CIM on Windows. It checks candidate command lines and available working directories. It never reads `environ`. Connected clients receive pool state including paths, branches, workspace titles and build tool names.
 
 The plugin has no external telemetry. Paseo can send appended instructions and agent tool results, including workspace IDs, paths and branches, to the configured model provider.
 
@@ -47,4 +49,5 @@ The plugin has no external telemetry. Paseo can send appended instructions and a
 - Native diffs for worktrees outside Paseo ownership use the repository default branch. The archive check uses the recorded base when available.
 - The built-in agent MCP tool `create_workspace` bypasses the creation hook and pool assignment.
 - Unarchive has no creation hook. Restoring a workspace can share a checkout. The next reconciliation counts all active owners. Refresh the manager to check.
+- Lifecycle commands use `cmd.exe` on Windows and Bash elsewhere. Windows requires a drive path for these commands to avoid running in the wrong directory on UNC shares. For portable commands, call a shared Node.js script.
 - Pooled worktrees run `worktree.setup` (on assignment/lease, bounded to 25 s within Paseo's 30 s creation hook limit) and `worktree.teardown` (when the last trusted owner archives) from `paseo.json`, falling back to the main checkout's `paseo.json` without copying untracked files. Auto-launched `worktree.terminals` in `paseo.json` are still not started automatically.

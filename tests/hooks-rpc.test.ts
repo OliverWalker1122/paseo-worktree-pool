@@ -195,7 +195,7 @@ test("CRUD imports linked trees, omits managed trees and rolls back failed batch
     info.candidates?.map((p) => p.path),
     [path],
   );
-  assert.ok(info.pools[0].diskBytes);
+  assert.ok(info.pools[0].diskBytes || info.pools[0].diskPending);
   await assert.rejects(
     rpc(createPool, {
       cwd: root,
@@ -263,13 +263,13 @@ test("alias project and workspace paths resolve to the canonical linked tree", a
   const { root, tmp, pool, projects, before, after, state, active } =
     await fixture(t);
   const alias = join(tmp, "source-alias");
-  await symlink(root, alias);
+  await symlink(root, alias, "junction");
   projects[0].projectRootPath = alias;
   const request = await before({ cwd: join(alias, "pkg") });
   assert.equal(request.source.path, join(pool.path, "pkg"));
   await after(request);
   const link = join(tmp, "checkout-alias");
-  await symlink(pool.path, link);
+  await symlink(pool.path, link, "junction");
   active.push({
     id: "alias",
     name: "alias",

@@ -1,4 +1,5 @@
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type {
@@ -8,6 +9,7 @@ import type {
 import type { PluginRpcContract, RpcInput, RpcOutput } from "@getpaseo/plugin";
 import contribute from "../index.server";
 import { git } from "../server/git-ops";
+import { processProbe } from "../server/builds";
 import { RegistryStore } from "../server/registry-store";
 import { Reconciler } from "../server/reconciler";
 import type { Paseo } from "../server/paseo-queries";
@@ -15,7 +17,9 @@ import { GlobalSettingsSchema } from "../shared/settings";
 import { createPool, getProjectState } from "../shared/contracts";
 
 export async function fixture(t: TestContext) {
-  const tmp = await mkdtemp("/tmp/pool-unit-");
+  // 临时仓库的测试结果不应取决于开发机上其他项目的编译任务。
+  t.mock.method(processProbe, "read", async () => []);
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), "pool-unit-"));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const root = join(tmp, "repo");
   await mkdir(join(root, "pkg"), { recursive: true });

@@ -13,6 +13,7 @@ import {
   dirname,
   isAbsolute,
   join,
+  normalize,
   relative,
   resolve,
   sep,
@@ -28,7 +29,7 @@ export async function git(path: string, ...args: string[]) {
   const { stdout } = await exec(
     "git",
     ["--no-optional-locks", "-C", path, ...args],
-    { maxBuffer: 16 * 1024 * 1024, timeout: 25000 },
+    { maxBuffer: 16 * 1024 * 1024, timeout: 25000, windowsHide: true },
   );
   return stdout.replace(/\n$/, "");
 }
@@ -46,14 +47,21 @@ export async function exists(path: string) {
   }
 }
 export async function worktrees(root: string) {
-  const output = await git(root, "worktree", "list", "--porcelain");
+  const output = await git(
+    root,
+    "-c",
+    "core.quotepath=false",
+    "worktree",
+    "list",
+    "--porcelain",
+  );
   return output
     .split("\n\n")
     .filter(Boolean)
     .map((record) => {
       const [first, ...fields] = record.split("\n");
       return {
-        path: first.slice("worktree ".length),
+        path: normalize(first.slice("worktree ".length)),
         branch:
           fields
             .find((f) => f.startsWith("branch "))
@@ -78,7 +86,7 @@ function managedPath(path: string) {
 }
 export async function validLinked(root: string, path: string) {
   if (
-    root === path ||
+    relative(root, path) === "" ||
     managedPath(path) ||
     !(await exists(path)) ||
     (await realpath(path)) !== path
@@ -98,9 +106,9 @@ export async function validLinked(root: string, path: string) {
   ]);
   const [top, admin, shared] = checkout.split("\n");
   return (
-    top === path &&
-    shared === common &&
-    admin !== common &&
+    relative(top, path) === "" &&
+    relative(shared, common) === "" &&
+    relative(admin, common) !== "" &&
     !(await exists(join(admin, "paseo/worktree.json")))
   );
 }
@@ -326,7 +334,7 @@ async function checkoutRef(path: string, ref: string) {
     throw Error("Invalid branch");
   await git(path, "check-ref-format", "refs/heads/" + branch);
   const busy = (await worktrees(path)).find(
-    (t) => t.branch === branch && t.path !== path,
+    (t) => t.branch === branch && relative(t.path, path) !== "",
   );
   if (busy) throw Error("Branch already in " + busy.path);
   if (await hasRef(path, "refs/heads/" + branch)) {
@@ -492,7 +500,7 @@ export async function addPools(
       if (
         managedPath(path) ||
         inside(join(root, ".git"), path) ||
-        path === parent
+        relative(path, parent) === ""
       )
         throw Error("Reserved worktree path");
       const present = await exists(path);
@@ -509,7 +517,7 @@ export async function addPools(
         throw Error("Overlapping pool paths");
       if (present) {
         if (
-          !trees.some((t) => t.path === path) ||
+          !trees.some((t) => relative(t.path, path) === "") ||
           !(await validLinked(root, path))
         )
           throw Error("Not an unmanaged linked worktree");

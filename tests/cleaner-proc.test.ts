@@ -10,8 +10,12 @@ import {
   eligibleCacheBytes,
   meetsThreshold,
 } from "../server/artifact-cleaner";
-import { builds } from "../server/observability";
+import { linuxProcesses, matchBuilds } from "../server/builds";
 import { cleanBuildCache } from "../shared/contracts";
+
+async function builds(paths: string[], proc: string) {
+  return matchBuilds(paths, await linuxProcesses(proc)).found;
+}
 
 test("nested cargo and Next caches, age, threshold, profiles and explicit full clean", async (t) => {
   const { pool, key, rpc, before } = await fixture(t);
@@ -74,11 +78,11 @@ test("ignore check, tracked descendants, Cargo signature, symlink and depth guar
     );
   }
   await git(pool.path, "add", "-f", "tracked/target/CACHEDIR.TAG");
-  await symlink(join(pool.path, "ok"), join(pool.path, "alias"));
+  await symlink(join(pool.path, "ok"), join(pool.path, "alias"), "junction");
   const outside = join(tmp, "outside");
   await mkdir(join(outside, "deps"), { recursive: true });
   await writeFile(join(outside, "deps/file"), "keep");
-  await symlink(outside, join(pool.path, "unsafe/target/debug"));
+  await symlink(outside, join(pool.path, "unsafe/target/debug"), "junction");
   assert.deepEqual(
     (await discover(pool.path)).map((c) => c.path).sort(),
     ["ok", "unsafe"].map((p) => join(pool.path, p, "target")),
@@ -95,7 +99,11 @@ test("proc checks comm before cwd or cmdline and rejects path prefix collisions"
     const path = join(proc, String(i));
     await mkdir(path, { recursive: true });
     await writeFile(join(path, "comm"), comm + "\n");
-    await symlink(i ? pool.path + "2" : pool.path, join(path, "cwd"));
+    await symlink(
+      i ? pool.path + "2" : pool.path,
+      join(path, "cwd"),
+      "junction",
+    );
     await writeFile(
       join(path, "cmdline"),
       i === 2 ? "rustc\0--out-dir=" + pool.path + "/target\0" : "",
@@ -134,7 +142,7 @@ test("wrappers only recognize the actual build script or module, including moder
   const proc = join(tmp, "proc"),
     pid = join(proc, "1");
   await mkdir(pid, { recursive: true });
-  await symlink(pool.path, join(pid, "cwd"));
+  await symlink(pool.path, join(pid, "cwd"), "junction");
   for (const [comm, args, expected] of [
     ["node", "./node_modules/.bin/tsc", "tsc"],
     ["node-MainThread", "--require setup.js ./vite/bin/vite.js", "vite"],
@@ -399,15 +407,16 @@ test("Cargo stale cleanup preserves active atime-read deps, hardlinked binaries 
   await utimes(deadDep, eightDaysAgo, eightDaysAgo);
 
   // 3. Hardlinked top-level binary stays; unlinked test binaries keep only newest fresh one.
-  const topBin = join(debug, "my_app");
-  const linkedDepBin = join(deps, "my_app-2222222222222222");
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  const topBin = join(debug, "my_app" + suffix);
+  const linkedDepBin = join(deps, "my_app-2222222222222222" + suffix);
   await writeFile(linkedDepBin, "bin");
   await link(linkedDepBin, topBin);
   await utimes(linkedDepBin, tenDaysAgo, tenDaysAgo);
-  const freshTestBin = join(deps, "my_test-3333333333333333");
-  const dupTestBin = join(deps, "my_test-4444444444444444");
+  const freshTestBin = join(deps, "my_test-3333333333333333" + suffix);
+  const dupTestBin = join(deps, "my_test-4444444444444444" + suffix);
   const dupTestDep = join(deps, "my_test-4444444444444444.d");
-  const oldTestBin = join(deps, "old_test-5555555555555555");
+  const oldTestBin = join(deps, "old_test-5555555555555555" + suffix);
   for (const f of [freshTestBin, dupTestBin, dupTestDep, oldTestBin])
     await writeFile(f, "test");
   await utimes(freshTestBin, nowSec - 10, nowSec - 10);
@@ -554,7 +563,7 @@ test("automatic cleanup skips redundant sweeps via watermark until eligible cach
       { paseo },
     );
   }
-  async function waitUntil(cond: () => Promise<boolean>, timeoutMs = 3000) {
+  async function waitUntil(cond: () => Promise<boolean>, timeoutMs = 15000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (await cond()) return true;

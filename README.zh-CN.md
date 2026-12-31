@@ -17,9 +17,11 @@
 
 ## 开始使用
 
-需要启用插件的 Linux 主机，配有 Git、`du` 和可读的 procfs。Paseo 守护进程与客户端均需 0.21.2 或更高版本。插件无需单独的账号或令牌。安装前请阅读[权限与数据流向](#权限与数据流向)，确认信任插件代码。
+Windows、macOS、Linux 和 WSL 主机都需要安装 Git 并启用 Paseo 插件。Paseo 守护进程与客户端均需 0.21.2 或更高版本。插件无需单独的账号或令牌。安装前请阅读[权限与数据流向](#权限与数据流向)，确认信任插件代码。
 
-```bash
+在目标主机上运行安装命令。Windows 与 WSL 在 Paseo 中是两台独立主机。若从 WSL 本地目录加载插件，Windows 需要单独安装，两个主机各自管理工作树。
+
+```sh
 paseo plugin add git:OliverWalker1122/paseo-worktree-pool
 ```
 
@@ -55,11 +57,13 @@ paseo plugin add git:OliverWalker1122/paseo-worktree-pool
 
 三种预设默认全开，自动和手动清理均遵循语言开关。最多向下查找四层，跳过依赖目录、嵌套仓库和虚拟环境。只清理 Git 忽略且没有跟踪文件或可见改动的缓存。检测到构建会停止清理，但无法保证识别所有构建。清理陈旧缓存时，只要某一项内有近期更新的文件，就会保留整项。
 
+Windows 按文件大小估算容量，同一目录树内的硬链接只计一次，跳过符号链接和目录联接。其他平台用 `du` 统计占用。Windows 无法从 CIM 直接获取工作目录，只有命令行指向工作树时才显示构建标记。探测失败或无法判断独立编译命令属于哪个目录时，插件会暂停清理。
+
 ## 权限与数据流向
 
-- Paseo 插件以受信任代码运行。守护进程读取工作区和 Git 状态，执行本地 Git 命令，用 `du` 统计磁盘占用。它可以切换分支、创建或删除工作树、清理符合条件的缓存，也可将 `/.worktrees/` 写入 Git 本地排除文件。
+- Paseo 插件以受信任代码运行。守护进程读取工作区和 Git 状态，执行本地 Git 命令，统计磁盘占用。它可以切换分支、创建或删除工作树、清理符合条件的缓存，也可将 `/.worktrees/` 写入 Git 本地排除文件。
 - 默认注册表 `~/.config/paseo-worktree-pool/registry.json` 保存项目设置、工作树名称、路径和备注。全局设置由 Paseo 保存。已连接的客户端可接收路径、分支、工作区标题等池状态。Paseo 可发送待处理改动通知。
-- 构建检测只读访问 Linux `/proc`，检查进程名、匹配工具或解释器的命令行参数，以及已识别构建进程的工作目录。插件不读取 `environ`。客户端接收构建状态和工具名。
+- Linux 和 WSL 通过 `/proc` 检测构建，macOS 使用 `ps` 和 `lsof`，Windows 使用系统自带的 PowerShell 和 CIM。插件检查候选进程的命令行，以及系统提供的工作目录，不读取进程环境变量。客户端接收构建状态和工具名。
 - 插件不发送外部遥测。Paseo 可将追加的指令和代理工具结果发送给配置的模型服务商，结果可能包含工作区 ID、路径和分支名。
 
 ## Paseo 0.21.2 的限制
@@ -67,15 +71,16 @@ paseo plugin add git:OliverWalker1122/paseo-worktree-pool
 - 非 Paseo 托管工作树的原生差异视图使用仓库默认分支。归档时如有记录，会按实际基准检查。
 - 内置代理 MCP 工具 `create_workspace` 绕过创建钩子，跳过池分配。
 - 恢复归档工作区也不触发该钩子，可能与其他工作区共用工作树。可刷新管理页确认当前使用者。
+- Windows 使用 `cmd.exe`，工作树需位于带盘符的路径。直接使用 UNC 共享路径时，插件会阻止启动和收尾命令，以免在错误目录执行。其他平台使用 Bash。跨平台项目可在 `paseo.json` 里调用同一份 Node.js 脚本。
 - 池内工作树会在分配/借用时自动执行 `paseo.json` 中的 `worktree.setup`（受 Paseo 30 秒创建钩子上限约束，插件限制为 25 秒内），并在最后一个受信任使用者归档时执行 `worktree.teardown`；若工作树内无 `paseo.json` 会回退读取主检出目录中的 `paseo.json` 且不向工作树复制未跟踪文件。`paseo.json` 中的 `worktree.terminals` 自动终端仍不会自动启动。
 
 ## 本地开发与测试
 
-在配有 Git 和 `du` 的 Linux 主机上使用 Node.js 22.18.0 或更高版本，安装依赖后运行离线检查。
+安装 Git 和 Node.js 22.18.0 或更高版本，再运行离线检查。
 
-```bash
-SKIP_DOTENV=true DOTENV_CONFIG_PATH=/dev/null npm ci
-SKIP_DOTENV=true DOTENV_CONFIG_PATH=/dev/null npm run check
+```sh
+npm ci
+npm run check
 ```
 
 本地安装与真实主机测试注意事项见[贡献指南](./CONTRIBUTING.md)。请通过[安全政策](./SECURITY.md)中的私密渠道报告漏洞。版本变化见[更新日志](./CHANGELOG.md)。

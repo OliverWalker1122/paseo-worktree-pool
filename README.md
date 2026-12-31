@@ -17,7 +17,7 @@ The manager above uses sample data. Each bar segment represents one worktree. Di
 
 ## Get started
 
-Use a plugin-enabled Linux host with Git, `du` and readable procfs. Both the daemon and the app need Paseo 0.21.2 or later. The plugin needs no separate account or token. Review [what it can access](#permissions-and-data) before installing trusted code on your host.
+Use Git on a plugin-enabled Windows, macOS, Linux or WSL host. Install separately on each host. A local WSL directory belongs to the WSL host. Both the daemon and the app need Paseo 0.21.2 or later. The plugin needs no separate account or token. Review [what it can access](#permissions-and-data) before installing trusted code on your host.
 
 ```bash
 paseo plugin add git:OliverWalker1122/paseo-worktree-pool
@@ -55,11 +55,13 @@ On a clean return, optional cleanup checks the combined size of eligible caches 
 
 All three presets start enabled and apply to both cleanup modes. Discovery searches up to four levels deep, skipping dependencies, nested repositories and virtual environments. Cleanup skips caches with tracked files or Git-visible changes, requires Git ignore rules and stops on a detected build. A recent descendant protects its whole cleanup unit in stale mode. Build detection is best effort.
 
+Windows estimates file sizes, counts hard links once per tree and skips symbolic links and junctions. Other hosts use `du`. Windows CIM lacks working directories, so build indicators rely on paths in command lines. Cleanup stops if the probe fails or a standalone compiler cannot be located.
+
 ## Permissions and data
 
-- Paseo plugins run as trusted code. The daemon reads workspace and Git state, runs local Git commands, measures disk use with `du` and can change branches, create or remove checkouts and delete eligible cache files. It can add `/.worktrees/` to Git's local exclude file.
+- Paseo plugins run as trusted code. The daemon reads workspace and Git state, runs local Git commands, measures disk use and can change branches, create or remove checkouts and delete eligible cache files. It can add `/.worktrees/` to Git's local exclude file.
 - The default registry at `~/.config/paseo-worktree-pool/registry.json` stores project settings, worktree names, paths and notes. Paseo stores host settings. Connected clients receive pool state, including paths, branches and workspace titles. Paseo can notify you of pending changes.
-- Build detection uses read-only access to Linux `/proc`. It checks process names, arguments for matching tools or interpreters and working directories of recognized builds. It never reads `environ`. Clients receive build status and tool names.
+- Build detection uses `/proc` on Linux and WSL, `ps` and `lsof` on macOS, and PowerShell with CIM on Windows. It checks candidate command lines and available working directories. It never reads `environ`. Clients receive build status and tool names.
 - The plugin has no external telemetry. Paseo can send appended instructions and agent tool results, including workspace IDs, paths and branches, to the configured model provider.
 
 ## Paseo 0.21.2 limits
@@ -67,15 +69,16 @@ All three presets start enabled and apply to both cleanup modes. Discovery searc
 - Native diffs for worktrees outside Paseo ownership use the repository default branch. Archive checks use the recorded base when available.
 - The built-in agent MCP tool `create_workspace` bypasses the pool's creation hook.
 - Unarchiving skips that hook too. Restored workspaces can share a checkout. Refresh the manager to check active owners.
+- Lifecycle commands use `cmd.exe` on Windows and Bash elsewhere. Windows requires a drive path for these commands to avoid running in the wrong directory on UNC shares. For portable commands, call a shared Node.js script.
 - Pooled worktrees run `worktree.setup` (on assignment/lease, capped at 25 s to fit Paseo's 30 s creation hook limit) and `worktree.teardown` (when the last trusted owner archives) from `paseo.json`, falling back to the main checkout's `paseo.json` without copying untracked files. Auto-launched `worktree.terminals` in `paseo.json` are still not started automatically.
 
 ## Development
 
-Use Node.js 22.18.0 or later on Linux with Git and `du`. Run these offline checks after installing dependencies.
+Use Node.js 22.18.0 or later with Git. Run these offline checks after installing dependencies.
 
 ```bash
-SKIP_DOTENV=true DOTENV_CONFIG_PATH=/dev/null npm ci
-SKIP_DOTENV=true DOTENV_CONFIG_PATH=/dev/null npm run check
+npm ci
+npm run check
 ```
 
 See [Contributing](./CONTRIBUTING.md) for local installation and live test precautions, [Security](./SECURITY.md) for private reports and the [changelog](./CHANGELOG.md) for release notes.

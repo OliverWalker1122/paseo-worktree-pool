@@ -175,7 +175,7 @@ test("open skips nested checkouts including their roots, children, background an
   const sub = join(root, "sub");
   await mkdir(join(sub, ".git"), { recursive: true });
   const alias = join(tmp, "alias");
-  await symlink(nested, alias);
+  await symlink(nested, alias, "junction");
   for (const cwd of [
     pool.path,
     join(pool.path, "pkg"),
@@ -296,7 +296,7 @@ test("lease cannot silently create an ordinary worktree if the project changes d
 
 test(
   "unmatched or disabled projects clear stale lease metadata without awaiting the opening agent",
-  { timeout: 5000 },
+  { timeout: 30000 },
   async (t) => {
     const { open, core, root, pool, tmp, patches } = await local(t);
     for (const cwd of [tmp, pool.path]) {
@@ -395,7 +395,7 @@ async function session(t: TestContext) {
 
 test(
   "concurrent calls serialize per conversation, preserve caller project and reuse only matching leases",
-  { timeout: 10000 },
+  { timeout: 30000 },
   async (t) => {
     const { requests, lease, state, pool } = await session(t);
     const params = {

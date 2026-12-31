@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { inside } from "./git-ops";
 import type { PoolDto, ProjectPoolSummaryDto } from "../shared/contracts";
-import { refreshBuilds } from "./observability";
+import { refreshBuilds } from "./builds";
 import { listAllActiveWorkspaces, type Paseo } from "./paseo-queries";
 import type { Reconciler } from "./reconciler";
 

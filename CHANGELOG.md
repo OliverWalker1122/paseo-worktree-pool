@@ -1,5 +1,11 @@
 # Changelog
 
+## 尚未发布
+
+- 支持 Windows 原生 Git 路径、文件大小统计和 `cmd.exe` 启动及收尾命令。Windows 与 WSL 需要分别安装插件。
+- Windows 通过 PowerShell 和 CIM 检测构建，macOS 使用 `ps` 和 `lsof`。Linux 与 WSL 继续使用 `/proc`，并能识别进程名为 `MainThread` 的 Node.js 构建。
+- 构建检测失败或无法确定独立编译命令的工作目录时，保留缓存。新增 Windows 和 macOS 持续集成检查。
+
 ## [0.1.1] - 2026-12-18
 
 - Automatically reconnect the `poolWatch` live subscription after host disconnects and offer manual reconnect from the manager screen.

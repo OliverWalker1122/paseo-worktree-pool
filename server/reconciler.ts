@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import { relative } from "node:path";
 import type { PoolDto, ProjectPoolConfig } from "../shared/contracts";
 import {
   inside,
@@ -82,7 +83,7 @@ export class Reconciler {
         .filter((w) => inside(pool.path, w.path))
         .map(({ owner }) => owner);
       const present =
-        trees.some((t) => t.path === pool.path) &&
+        trees.some((t) => relative(t.path, pool.path) === "") &&
         (await validLinked(root, pool.path));
       const state = present
         ? await inspectPoolGitState(pool.path, base)

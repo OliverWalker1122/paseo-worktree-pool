@@ -31,7 +31,7 @@ import {
   validLinked,
   worktrees,
 } from "./server/git-ops";
-import { refreshBuilds } from "./server/observability";
+import { refreshBuilds } from "./server/builds";
 import { cleanArtifacts } from "./server/artifact-cleaner";
 
 export default function contribute(

@@ -4,10 +4,30 @@ import { join } from "node:path";
 import test from "node:test";
 import { exists, git, pruneMergedBranch } from "../server/git-ops";
 import { Hooks } from "../server/hooks";
-import { readWorktreeLifecycle } from "../server/worktree-lifecycle";
+import {
+  readWorktreeLifecycle,
+  runWorktreeLifecycleCommands,
+} from "../server/worktree-lifecycle";
 import { createPool } from "../shared/contracts";
 import { GlobalSettingsSchema } from "../shared/settings";
 import { fixture } from "./support";
+
+if (process.platform === "win32") {
+  test("Windows 共享路径不执行可能回退到系统目录的命令", async () => {
+    const options = {
+      repoRoot: "\\\\host\\share",
+      worktreePath: "\\\\host\\share\\pool",
+      branch: "test",
+      timeoutMs: 1000,
+      kind: "setup" as const,
+    };
+    await runWorktreeLifecycleCommands([], options);
+    await assert.rejects(
+      runWorktreeLifecycleCommands(["echo test"], options),
+      /drive path/,
+    );
+  });
+}
 
 async function hasBranch(root: string, branch: string) {
   try {
@@ -82,19 +102,30 @@ test("paseo.json setup and teardown run with Paseo variables, fallback to repo r
   const log = join(tmp, "lifecycle.log");
   const marker = join(pool.path, "ephemeral-setup-marker");
 
-  // Untracked paseo.json in main checkout (fallback when worktree lacks one).
+  const script = join(tmp, "lifecycle commands.cjs");
+  await writeFile(
+    script,
+    `
+    const fs = require('node:fs');
+    const phase = process.argv[2];
+    const vars = process.env;
+    if (vars.PASEO_SOURCE_CHECKOUT_PATH !== ${JSON.stringify(root)}
+      || vars.PASEO_ROOT_PATH !== ${JSON.stringify(root)}
+      || vars.PASEO_WORKTREE_PATH !== process.cwd()
+      || vars.PASEO_BRANCH_NAME !== "feat/hooks"
+      || !Number(vars.PASEO_WORKTREE_PORT)
+      || vars.BASH_ENV) process.exit(2);
+    fs.appendFileSync(${JSON.stringify(log)}, phase + "|" + vars.PASEO_WORKTREE_PORT + "\\n");
+    if (phase === "setup") fs.writeFileSync("ephemeral-setup-marker", "ready");
+    else fs.unlinkSync("ephemeral-setup-marker");
+  `,
+  );
   await writeFile(
     join(root, "paseo.json"),
     JSON.stringify({
       worktree: {
-        setup: [
-          `printf 'setup|%s|%s|%s|%s|%s|%s\\n' "$PASEO_SOURCE_CHECKOUT_PATH" "$PASEO_ROOT_PATH" "$PASEO_WORKTREE_PATH" "$PASEO_BRANCH_NAME" "$PASEO_WORKTREE_PORT" "\${BASH_ENV:-unset}" >> "${log}"`,
-          `echo ready > "${marker}"`,
-        ],
-        teardown: [
-          `printf 'teardown|%s|%s|%s|%s\\n' "$PASEO_SOURCE_CHECKOUT_PATH" "$PASEO_WORKTREE_PATH" "$PASEO_BRANCH_NAME" "$PASEO_WORKTREE_PORT" >> "${log}"`,
-          `rm -f "${marker}"`,
-        ],
+        setup: [`node "${script}" setup`],
+        teardown: [`node "${script}" teardown`],
       },
     }),
   );
@@ -124,10 +155,7 @@ test("paseo.json setup and teardown run with Paseo variables, fallback to repo r
   await after(request, true);
 
   const lines = (await readFile(log, "utf8")).trim().split("\n");
-  assert.deepEqual(lines, [
-    `setup|${root}|${root}|${pool.path}|feat/hooks|${port}|unset`,
-    `teardown|${root}|${pool.path}|feat/hooks|${port}`,
-  ]);
+  assert.deepEqual(lines, [`setup|${port}`, `teardown|${port}`]);
 
   // Worktree-local paseo.json takes precedence over repoRoot paseo.json (including empty setup).
   await writeFile(
@@ -147,13 +175,15 @@ test("setup failure, timeout, abort and invalid paseo.json roll back checkout, b
     async () => policy,
     { send: async () => ({ status: "deduplicated" }) },
     () => {},
-    150,
+    1000,
   );
 
   // 1. Non-zero exit rolls back branch & claim and surfaces stderr.
   await writeFile(
     join(root, "paseo.json"),
-    JSON.stringify({ worktree: { setup: "echo boom >&2; exit 2" } }),
+    JSON.stringify({
+      worktree: { setup: `node -e "console.error('boom');process.exit(2)"` },
+    }),
   );
   await assert.rejects(
     hooks.before(
@@ -169,7 +199,9 @@ test("setup failure, timeout, abort and invalid paseo.json roll back checkout, b
   // 2. Setup exceeding timeout is terminated and rolled back cleanly.
   await writeFile(
     join(root, "paseo.json"),
-    JSON.stringify({ worktree: { setup: "sleep 5" } }),
+    JSON.stringify({
+      worktree: { setup: `node -e "setTimeout(()=>{}, 5000)"` },
+    }),
   );
   await assert.rejects(
     hooks.before(
@@ -225,30 +257,35 @@ test("slow setup on one pool does not block leasing another pool in the same rep
   const poolOne = pools[0];
   const poolTwo = pools[1];
   const gate = join(tmp, "gate");
-  // Only poolOne waits ~350ms; poolTwo finishes immediately.
+  const script = join(tmp, "wait.cjs");
+  const started = join(tmp, "started");
+  await writeFile(
+    script,
+    `
+    const fs = require("node:fs");
+    if (process.cwd() === ${JSON.stringify(poolOne.path)}) {
+      fs.writeFileSync(${JSON.stringify(started)}, "");
+      const timer = setInterval(() => {
+        if (fs.existsSync(${JSON.stringify(gate)})) clearInterval(timer);
+      }, 20);
+    }
+  `,
+  );
   await writeFile(
     join(root, "paseo.json"),
-    JSON.stringify({
-      worktree: {
-        setup: `if [ "$PASEO_WORKTREE_PATH" = "${poolOne.path}" ]; then sleep 0.35; echo done > "${gate}"; fi`,
-      },
-    }),
+    JSON.stringify({ worktree: { setup: `node "${script}"` } }),
   );
-  const started = Date.now();
   const first = before({}, { "worktreePool.preferredPoolId": poolOne.id });
-  // Give first a tick to enter setup outside mutex.
-  await new Promise((r) => setTimeout(r, 80));
+  const deadline = Date.now() + 10000;
+  while (!(await exists(started)) && Date.now() < deadline)
+    await new Promise((r) => setTimeout(r, 20));
+  assert.ok(await exists(started));
   const second = await before(
     {},
     { "worktreePool.preferredPoolId": poolTwo.id },
-  );
-  const secondElapsed = Date.now() - started;
+  ).finally(() => writeFile(gate, ""));
   assert.equal(second.source.path, poolTwo.path);
-  // poolTwo finished before poolOne's 350ms setup completed.
-  assert.equal(await exists(gate), false);
-  assert.ok(secondElapsed < 320, `expected < 320ms, got ${secondElapsed}ms`);
   const firstReq = await first;
-  assert.equal(await exists(gate), true);
   await after(firstReq);
   await after(second);
 });
@@ -266,7 +303,7 @@ test("concurrent archive settlements coalesce teardown to a single run, tolerate
     join(root, "paseo.json"),
     JSON.stringify({
       worktree: {
-        teardown: `sleep 0.15; echo tick >> "${countFile}"`,
+        teardown: `node -e "setTimeout(()=>console.log(1),150)" >> "${countFile}"`,
       },
     }),
   );
@@ -345,7 +382,7 @@ test("concurrent archive settlements coalesce teardown to a single run, tolerate
   // 3. Failing teardown logs a warning without leaving the worktree claimed/wedged.
   await writeFile(
     join(root, "paseo.json"),
-    JSON.stringify({ worktree: { teardown: "echo teardown-err >&2; exit 1" } }),
+    JSON.stringify({ worktree: { teardown: `node -e "process.exit(1)"` } }),
   );
   const warnings: unknown[][] = [];
   t.mock.method(console, "warn", (...args: unknown[]) => warnings.push(args));

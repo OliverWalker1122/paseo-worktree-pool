@@ -4,12 +4,12 @@ For a bug, include steps that reproduce it in a disposable repository. Discuss l
 
 ## Local checks
 
-Use Linux, Git, `du`, readable procfs and Node.js 22.18.0 or later. Start a focused branch from `main`. Keep credentials out of development fixtures.
+Use Git and Node.js 22.18.0 or later on Windows, macOS, Linux or WSL. Start a focused branch from `main`. Keep credentials out of development fixtures.
 
 ```bash
-SKIP_DOTENV=true DOTENV_CONFIG_PATH=/dev/null npm ci
-SKIP_DOTENV=true DOTENV_CONFIG_PATH=/dev/null npx prettier --write .
-SKIP_DOTENV=true DOTENV_CONFIG_PATH=/dev/null npm run check
+npm ci
+npx prettier --write .
+npm run check
 git diff --check
 ```
 

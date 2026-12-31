@@ -1,16 +1,53 @@
 import { execFile } from "node:child_process";
-import { readFile, readdir, readlink } from "node:fs/promises";
-import { basename, join } from "node:path";
-import { LANGUAGE_PRESETS } from "../shared/languages";
-import { inside } from "./git-ops";
+import { lstat, readdir } from "node:fs/promises";
+import { join, resolve as absolute } from "node:path";
+
+// Windows 按文件长度估算。只记有硬链接的文件，避免索引整个工作树。
+export async function logicalBytes(root: string): Promise<number | null> {
+  const deadline = Date.now() + 120000;
+  const stack = [root];
+  const seen = new Set<string>();
+  let bytes = 0;
+  try {
+    while (stack.length) {
+      if (Date.now() >= deadline) return null;
+      await Promise.all(
+        stack.splice(-16).map(async (path) => {
+          const stat = await lstat(path, { bigint: true });
+          if (stat.isDirectory()) {
+            for (const name of await readdir(path))
+              stack.push(join(path, name));
+          } else if (stat.isFile()) {
+            if (stat.nlink > 1n && stat.ino !== 0n) {
+              const key = `${stat.dev}:${stat.ino}`;
+              if (seen.has(key)) return;
+              seen.add(key);
+            }
+            bytes += Number(stat.size);
+          }
+        }),
+      );
+    }
+    return Number.isSafeInteger(bytes) ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 export function diskUsage(path: string): Promise<number | null> {
+  if (process.platform === "win32") return logicalBytes(path);
   return new Promise<number | null>((resolve) => {
     // du can emit a usable total even when some files vanished during the scan.
-    execFile("du", ["-sk", "--", path], { timeout: 120000 }, (_, stdout) => {
-      const blocks = /^\s*(\d+)(?=\s|$)/.exec(stdout)?.[1];
-      const bytes = Number(blocks) * 1024;
-      resolve(Number.isSafeInteger(bytes) ? bytes : null);
-    });
+    execFile(
+      "du",
+      ["-sk", absolute(path)],
+      { timeout: 120000 },
+      (_, stdout) => {
+        const blocks = /^\s*(\d+)(?=\s|$)/.exec(stdout)?.[1];
+        const bytes = Number(blocks) * 1024;
+        resolve(Number.isSafeInteger(bytes) ? bytes : null);
+      },
+    );
   }).catch(() => null);
 }
 export class DiskCache {
@@ -71,95 +108,4 @@ export class DiskCache {
     }
     return flight;
   }
-}
-const compilers = new Set(LANGUAGE_PRESETS.flatMap((p) => p.processes));
-const wrappers = /^(?:node(?:-MainThread)?|bun|python3?(?:\.\d+)?)$/;
-const takesValue = new Set([
-  "-r",
-  "--require",
-  "--import",
-  "--loader",
-  "--experimental-loader",
-  "--conditions",
-  "-C",
-  "--preload",
-  "-W",
-  "-X",
-]);
-function scriptTool(args: string[]) {
-  for (let i = 1; i < args.length; i++) {
-    const arg = args[i];
-    if (["-c", "-e", "--eval", "-p", "--print"].includes(arg)) return null;
-    if (takesValue.has(arg)) {
-      i++;
-      continue;
-    }
-    if (arg === "-m") {
-      const name = args[i + 1]?.split(".")[0];
-      return compilers.has(name) ? name : null;
-    }
-    if (arg.startsWith("-")) continue;
-    const name = basename(arg).replace(/\.(?:[cm]?js|ts|py|exe)$/i, "");
-    return compilers.has(name) ? name : null;
-  }
-  return null;
-}
-export async function builds(paths: string[], proc = "/proc") {
-  const found = new Map<string, string>();
-  if (!paths.length) return found;
-  const pids = (await readdir(proc)).filter((pid) => /^\d+$/.test(pid));
-  // Bound open descriptors on busy hosts. Never collect command arguments for unrelated processes.
-  for (let start = 0; start < pids.length; start += 32) {
-    await Promise.all(
-      pids.slice(start, start + 32).map(async (pid) => {
-        const dir = join(proc, pid);
-        const comm = (
-          await readFile(join(dir, "comm"), "utf8").catch(() => "")
-        ).trim();
-        const direct = comm.startsWith("next-server")
-          ? "next"
-          : compilers.has(comm)
-            ? comm
-            : null;
-        if (!direct && !wrappers.test(comm)) return;
-        const args = (
-          await readFile(join(dir, "cmdline"), "utf8").catch(() => "")
-        )
-          .split("\0")
-          .filter(Boolean);
-        const tool = direct ?? scriptTool(args);
-        if (!tool) return;
-        const cwd = await readlink(join(dir, "cwd")).catch(() => "");
-        for (const path of paths) {
-          if (
-            (cwd && inside(path, cwd)) ||
-            args.some((arg) =>
-              arg
-                .split("=")
-                .some(
-                  (value) => value === path || value.startsWith(path + "/"),
-                ),
-            )
-          )
-            found.set(path, tool);
-        }
-      }),
-    );
-  }
-  return found;
-}
-
-export async function refreshBuilds(
-  leased: { path: string; buildProcess: string | null; isBuilding: boolean }[],
-) {
-  if (!leased.length || process.platform !== "linux") return false;
-  const active = await builds(leased.map((p) => p.path));
-  let changed = false;
-  for (const pool of leased) {
-    const name = active.get(pool.path) ?? null;
-    if (name !== pool.buildProcess) changed = true;
-    pool.buildProcess = name;
-    pool.isBuilding = !!name;
-  }
-  return changed;
 }

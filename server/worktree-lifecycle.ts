@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import net from "node:net";
@@ -10,6 +10,8 @@ const MAX_PASEO_CONFIG_BYTES = 256 * 1024;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_OUTPUT_CHARS = 4096;
 const KILL_GRACE_MS = 1000;
+const windows = process.platform === "win32";
+const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
 
 export const DEFAULT_SETUP_TIMEOUT_MS = 25_000;
 export const DEFAULT_TEARDOWN_TIMEOUT_MS = 60_000;
@@ -163,8 +165,25 @@ function appendTail(current: string, chunk: string): string {
     : combined.slice(-MAX_OUTPUT_CHARS);
 }
 
-function killGroup(pid: number | undefined, sig: NodeJS.Signals) {
+function killGroup(child: ChildProcess, sig: NodeJS.Signals) {
+  const { pid } = child;
   if (!pid) return;
+  if (windows) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    // cmd.exe 及其子进程要一起终止，Windows 不支持负进程号。
+    execFile(
+      join(system32, "taskkill.exe"),
+      ["/pid", String(pid), "/t", "/f"],
+      {
+        windowsHide: true,
+        timeout: KILL_GRACE_MS,
+      },
+      (error) => {
+        if (error && child.exitCode === null) child.kill();
+      },
+    );
+    return;
+  }
   try {
     process.kill(-pid, sig);
   } catch {
@@ -203,16 +222,23 @@ async function runSingleCommand(
     let timedOut = false;
     let aborted = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const child = spawn("bash", ["-c", command], {
-      cwd: options.worktreePath,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
-    });
+    const child = spawn(
+      windows ? join(system32, "cmd.exe") : "bash",
+      windows ? ["/d", "/s", "/c", `"${command}"`] : ["-c", command],
+      {
+        cwd: options.worktreePath,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: !windows,
+        windowsHide: true,
+        windowsVerbatimArguments: windows,
+      },
+    );
     const terminate = () => {
-      killGroup(child.pid, "SIGTERM");
+      if (killTimer) return;
+      killGroup(child, "SIGTERM");
       killTimer = setTimeout(() => {
-        killGroup(child.pid, "SIGKILL");
+        if (!windows) killGroup(child, "SIGKILL");
         child.stdout?.destroy();
         child.stderr?.destroy();
       }, KILL_GRACE_MS);
@@ -297,6 +323,9 @@ export async function runWorktreeLifecycleCommands(
   options: LifecycleRunOptions,
 ): Promise<void> {
   if (!commands.length) return;
+  // cmd.exe 无法在 UNC 路径中保持工作目录，可能回退到系统目录。
+  if (windows && !/^[a-z]:[\\/]/i.test(options.worktreePath))
+    throw Error("Worktree commands on Windows require a drive path");
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.BASH_ENV;
   env.PASEO_SOURCE_CHECKOUT_PATH = options.repoRoot;
