@@ -72,6 +72,26 @@ async function auditListing() {
 }
 const dom =
   /\b(?:document|window|navigator|localStorage|sessionStorage|HTMLElement|DOMParser)\b|\b(?:className|onClick|dangerouslySetInnerHTML)\s*[:=]|<\/?(?:div|span|p|a|button|input|textarea|select|option|form|label|img|svg|path|canvas|video|audio|ul|ol|li|h[1-6]|table|thead|tbody|tr|td|th|section|article|header|footer|main|nav|aside|pre|code|strong|em|br|hr)(?=[\s/>])|<\/[a-z]+>|<reference\s+lib=["']dom/;
+const allowedRuntimeSpecifiers = Object.freeze({
+  client: new Set([
+    "@getpaseo/plugin",
+    "@getpaseo/plugin/client",
+    "@getpaseo/plugin/client/ui",
+    "@tanstack/react-query",
+    "react",
+    "react-native",
+    "zod",
+  ]),
+  shared: new Set(["@getpaseo/plugin", "zod"]),
+  server: new Set([
+    "@getpaseo/plugin",
+    "@getpaseo/plugin/server",
+    "@getpaseo/plugin/server/acp",
+    "@getpaseo/plugin/server/provider",
+    "@getpaseo/plugin/server/usage",
+    "zod",
+  ]),
+});
 function auditRuntime(file, source) {
   const side = /^(?:index\.)?(client|server|shared)[/.]/.exec(file)?.[1];
   if (!side || !/\.[cm]?[jt]sx?$/.test(file)) return;
@@ -90,17 +110,30 @@ function auditRuntime(file, source) {
       (isBuiltin(spec) ||
         spec.startsWith("node:") ||
         /^@getpaseo\/plugin\/server\b/.test(spec))
-    )
+    ) {
       report(file, "server dependency in " + side);
+      continue;
+    }
     if (
       side !== "client" &&
       /^(?:react(?:-native|-dom)?|@getpaseo\/plugin\/client|@tanstack\/react-query)(?:\/|$)/.test(
         spec,
       )
-    )
+    ) {
       report(file, "client dependency in " + side);
-    if (spec.startsWith("/") || spec === "@getpaseo/plugin/client/host")
+      continue;
+    }
+    if (spec.startsWith("/") || spec === "@getpaseo/plugin/client/host") {
       report(file, "unsupported import");
+      continue;
+    }
+    if (side === "server" && (isBuiltin(spec) || spec.startsWith("node:")))
+      continue;
+    if (!allowedRuntimeSpecifiers[side]?.has(spec))
+      report(
+        file,
+        `disallowed or dev-only dependency "${spec}" in ${side} (must resolve without node_modules on Paseo 0.23+)`,
+      );
   }
 }
 async function scan(dir = "") {
@@ -108,7 +141,7 @@ async function scan(dir = "") {
     withFileTypes: true,
   })) {
     if (
-      ["node_modules", ".git"].includes(entry.name) ||
+      ["node_modules", ".git", ".worktrees"].includes(entry.name) ||
       /^[.]env/.test(entry.name)
     )
       continue;

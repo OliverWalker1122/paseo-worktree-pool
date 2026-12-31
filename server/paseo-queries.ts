@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { inside, repository } from "./git-ops";
 export type Paseo = PluginHandlerContext["paseo"];
-type Workspace = Awaited<
+export type PaseoWorkspace = Awaited<
   ReturnType<Paseo["workspaces"]["list"]>
 >["entries"][number];
 export type Project = Pick<
@@ -11,7 +11,7 @@ export type Project = Pick<
 >;
 export async function listAllActiveWorkspaces(paseo: Paseo) {
   const seen = new Set<string>();
-  const entries = new Map<string, Workspace>();
+  const entries = new Map<string, PaseoWorkspace>();
   let cursor: string | undefined;
   for (;;) {
     const result = await paseo.workspaces.list({

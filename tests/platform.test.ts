@@ -13,7 +13,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import type {
+  PaseoProject as ClientPaseoProject,
+  PaseoWorkspace as ClientPaseoWorkspace,
+} from "@getpaseo/client";
+import type { Project as PresentationProject } from "../client/presentation";
 import { cleanArtifacts } from "../server/artifact-cleaner";
+import type { PaseoWorkspace as DerivedPaseoWorkspace } from "../server/paseo-queries";
 import {
   ensureNotBuilding,
   macProcesses,
@@ -157,4 +163,22 @@ test("探测失败或无法定位工作目录时保留缓存和租用状态", as
     /Cannot verify/,
   );
   assert.ok(await exists(cache));
+});
+
+test("从插件 SDK 推导的客户端与服务端类型与 @getpaseo/client 完全等价", () => {
+  type AssertExact<A, B> = [A] extends [B]
+    ? [B] extends [A]
+      ? true
+      : never
+    : never;
+  type ExpectedProject = Pick<
+    ClientPaseoProject,
+    "projectId" | "projectRootPath" | "projectCustomName" | "projectDisplayName"
+  >;
+  const exactProject: AssertExact<PresentationProject, ExpectedProject> = true;
+  const exactWorkspace: AssertExact<
+    DerivedPaseoWorkspace,
+    ClientPaseoWorkspace
+  > = true;
+  assert.deepEqual([exactProject, exactWorkspace], [true, true]);
 });

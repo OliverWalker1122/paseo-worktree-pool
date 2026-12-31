@@ -1,4 +1,4 @@
-import type { PaseoProject } from "@getpaseo/client";
+import type { PluginPaseoApi } from "@getpaseo/plugin/client";
 import type { indexSnapshot } from "./store";
 import type { PoolDto } from "../shared/contracts";
 import type { useT } from "./locale";
@@ -88,6 +88,10 @@ export function reordered<T>(items: T[], from: number, to: number) {
   copy.splice(to, 0, ...copy.splice(from, 1));
   return copy;
 }
+
+type PaseoProject = Awaited<
+  ReturnType<PluginPaseoApi["projects"]["list"]>
+>["projects"][number];
 
 export type Project = Pick<
   PaseoProject,

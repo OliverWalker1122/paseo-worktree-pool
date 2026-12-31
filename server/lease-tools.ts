@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { defineAgentTool } from "@getpaseo/plugin/server";
-import type { PaseoWorkspace } from "@getpaseo/client";
 import { z } from "zod";
 import type { PoolEntryRecord } from "../shared/contracts";
 import type { Hooks } from "./hooks";
@@ -12,7 +11,12 @@ import {
   inside,
   inspectPoolGitState,
 } from "./git-ops";
-import { locate, listAllActiveWorkspaces, type Paseo } from "./paseo-queries";
+import {
+  locate,
+  listAllActiveWorkspaces,
+  type Paseo,
+  type PaseoWorkspace,
+} from "./paseo-queries";
 import type { Reconciler } from "./reconciler";
 import { RepoMutex } from "./repo-mutex";
 
