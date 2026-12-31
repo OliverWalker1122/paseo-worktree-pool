@@ -1,6 +1,6 @@
 # Changelog
 
-## 尚未发布
+## [0.1.2] - 2026-12-31
 
 - 支持 Windows 原生 Git 路径、文件大小统计和 `cmd.exe` 启动及收尾命令。Windows 与 WSL 需要分别安装插件。
 - Windows 通过 PowerShell 和 CIM 检测构建，macOS 使用 `ps` 和 `lsof`。Linux 与 WSL 继续使用 `/proc`，并能识别进程名为 `MainThread` 的 Node.js 构建。
