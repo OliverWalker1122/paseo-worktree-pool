@@ -74,6 +74,7 @@ export class Hooks {
     private notify: PluginNotifications,
     private changed: () => void,
     private setupTimeoutMs = DEFAULT_SETUP_TIMEOUT_MS,
+    private backgroundPaseo?: Paseo,
   ) {
     this.tools = leaseTools(core, this);
   }
@@ -96,7 +97,7 @@ export class Hooks {
       // Metadata writes wait for open to finish, so never await them here.
       const setTool = (value: boolean | null) => {
         if (metadata?.["worktreePool.leaseTools"] !== (value ?? undefined))
-          void paseo.agents
+          void (this.backgroundPaseo ?? paseo).agents
             .ref(request.agentId)
             .setMetadata({ "worktreePool.leaseTools": value })
             .catch(() => {});
@@ -661,14 +662,15 @@ export class Hooks {
               !config.pools.some((p) => p.id === id && p.path === result.path)
             )
               return;
-            const pool = await this.core.one(paseo, config, id);
+            const cleanupPaseo = this.backgroundPaseo ?? paseo;
+            const pool = await this.core.one(cleanupPaseo, config, id);
             if (pool.status !== "free") return;
             await cleanArtifacts(
               pool.path,
               "stale_only",
               policy.autoCleanMaxAgeDays,
               async () => {
-                const current = await this.core.one(paseo, config, id);
+                const current = await this.core.one(cleanupPaseo, config, id);
                 if (current.status !== "free") throw Error("Worktree changed");
               },
               policy.cleanLanguages,

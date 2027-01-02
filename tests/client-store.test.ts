@@ -1,6 +1,7 @@
 import {
   dirtyActions,
   statusTone,
+  resolveLiveProject,
   resolveProject,
   managerSelection,
   filterProjects,
@@ -845,4 +846,68 @@ test("connectPoolWatch reconnects with capped exponential backoff, ignores stale
   assert.equal(scheduled.length, 0);
   recovered.onEvent({ projects: [project] });
   assert.equal(store.getSnapshot()?.offline, true);
+});
+
+test("stale watch snapshots never overwrite newer query state, newer events take over and Windows roots match case-insensitively", () => {
+  const store = createPoolStore();
+  // Initial empty watch event arrives before the manager screen queries disk.
+  store.receive({ projects: [] });
+  const staleVersion = store.getSnapshot()!.version;
+  assert.equal(staleVersion, 1);
+
+  // Query ran at staleVersion and saw a real project on disk: stale empty snapshot must not clobber it.
+  assert.equal(
+    resolveLiveProject(
+      store.getSnapshot(),
+      { repoRoot: "D:\\js\\multichrome", watchVersion: staleVersion },
+      "p",
+    ),
+    undefined,
+  );
+
+  // While initial query is still pending, warm subscription data can paint immediately.
+  const winProject: ProjectPoolSummaryDto = {
+    ...project,
+    repoRoot: "D:\\js\\multichrome",
+    projectId: "p",
+  };
+  store.receive({ projects: [winProject] });
+  assert.equal(store.getSnapshot()!.version, 2);
+  assert.equal(
+    resolveLiveProject(store.getSnapshot(), { isPending: true }, "p"),
+    winProject,
+  );
+
+  // Newer watch event (version 2 > query.watchVersion 1) wins and matches Windows path casing/separators.
+  assert.equal(
+    resolveLiveProject(
+      store.getSnapshot(),
+      { repoRoot: "d:/js/multichrome", watchVersion: staleVersion },
+      "p",
+    ),
+    winProject,
+  );
+
+  // When a newer watch event legitimately removes the project (version 3 > 2), live resolves to null.
+  store.receive({ projects: [] });
+  assert.equal(
+    resolveLiveProject(
+      store.getSnapshot(),
+      { repoRoot: "D:\\js\\multichrome", watchVersion: 2 },
+      "p",
+    ),
+    null,
+  );
+
+  // Disconnect preserves version and falls back to query state.
+  store.disconnect();
+  assert.equal(store.getSnapshot()?.version, 3);
+  assert.equal(
+    resolveLiveProject(
+      store.getSnapshot(),
+      { repoRoot: "D:\\js\\multichrome", watchVersion: 2 },
+      "p",
+    ),
+    undefined,
+  );
 });

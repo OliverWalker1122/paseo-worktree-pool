@@ -1,6 +1,6 @@
 import type { PluginPaseoApi } from "@getpaseo/plugin/client";
-import type { indexSnapshot } from "./store";
-import type { PoolDto } from "../shared/contracts";
+import { findProjectByRoot, type indexSnapshot } from "./store";
+import type { PoolDto, ProjectPoolSummaryDto } from "../shared/contracts";
 import type { useT } from "./locale";
 
 export const statusTone = {
@@ -111,13 +111,37 @@ export function resolveProject(
     byId(choice) ??
     byId(params.projectId) ??
     (root
-      ? (byId(snapshot?.byRoot.get(root)?.projectId) ??
+      ? (byId(findProjectByRoot(snapshot, root)?.projectId) ??
         list.find((p) => p.projectRootPath === root))
       : undefined) ??
     list.find((p) => snapshot?.byProject.get(p.projectId)?.enabled) ??
     list.find((p) => snapshot?.byProject.get(p.projectId)?.pools.length) ??
     list[0]
   );
+}
+
+// A subscription snapshot captured before a fresh RPC query started must not
+// overwrite the query's newer disk state until a newer watch event arrives.
+export function resolveLiveProject(
+  snapshot: ReturnType<typeof indexSnapshot> | null,
+  query: {
+    repoRoot?: string | null;
+    watchVersion?: number;
+    isPending?: boolean;
+  },
+  projectId: string,
+): ProjectPoolSummaryDto | null | undefined {
+  if (!snapshot || snapshot.offline) return undefined;
+  if (query.repoRoot) {
+    if (
+      typeof query.watchVersion === "number" &&
+      snapshot.version <= query.watchVersion
+    )
+      return undefined;
+    return findProjectByRoot(snapshot, query.repoRoot) ?? null;
+  }
+  if (query.isPending) return snapshot.byProject.get(projectId);
+  return undefined;
 }
 
 // A missing snapshot is still loading. An offline snapshot can use the host

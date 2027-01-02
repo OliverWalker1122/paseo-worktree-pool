@@ -45,8 +45,16 @@ export default function contribute(
     if (state.status !== "ready") throw Error("Invalid global settings");
     return state.values;
   }
+  const serverPaseo = (server as { paseo?: Paseo }).paseo;
   const watch = new Watch(core);
-  const hooks = new Hooks(core, settings, server.notifications, watch.changed);
+  const hooks = new Hooks(
+    core,
+    settings,
+    server.notifications,
+    watch.changed,
+    undefined,
+    serverPaseo,
+  );
   const stops = [
     server.addHook("agent.open.before", async ({ request }, { paseo }) =>
       hooks.openAgent(request, paseo),
@@ -70,8 +78,8 @@ export default function contribute(
   server.handle(archivePoolWorkspace, ({ workspaceId }, { paseo }) =>
     archiveOwnedWorkspace(paseo, core, hooks, workspaceId),
   );
-  server.handle(poolWatch, (_, { paseo, push }) =>
-    watch.subscribe(paseo, push),
+  server.handle(poolWatch, (_, { paseo, push, signal }) =>
+    watch.subscribe(paseo, push, signal),
   );
   async function rootFor(paseo: Paseo, input: Parameters<typeof locate>[1]) {
     const location = await locate(paseo, input);
@@ -186,11 +194,14 @@ export default function contribute(
         pool,
       );
       await store.save(config);
-      for (const w of owners)
-        void paseo.workspaces
-          .ref(w.id)
-          .setMetadata({ "worktreePool.poolName": pool.name })
-          .catch(() => console.warn("Workspace rename pending"));
+      await Promise.allSettled(
+        owners.map((w) =>
+          paseo.workspaces
+            .ref(w.id)
+            .setMetadata({ "worktreePool.poolName": pool.name })
+            .catch(() => console.warn("Workspace rename pending")),
+        ),
+      );
       return config;
     }),
   );

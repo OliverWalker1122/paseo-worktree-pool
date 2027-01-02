@@ -32,12 +32,13 @@ export function isLease(owner: PoolDto["ownerWorkspaces"][number] | undefined) {
   return owner?.background === true && !!owner.leasedByAgentId;
 }
 
-export function indexSnapshot({ projects }: Event) {
+export function indexSnapshot({ projects }: Event, version = 0) {
   const byId = new Map<string, Match>();
   const byPath = new Map<string, Match>();
   const byOwner = new Map<string, Match>();
   const byProject = new Map<string, ProjectPoolSummaryDto>();
   const byRoot = new Map<string, ProjectPoolSummaryDto>();
+  const byRootKey = new Map<string, ProjectPoolSummaryDto>();
   let dirty = 0;
   for (const project of projects) {
     const { repoRoot, projectId } = project;
@@ -47,6 +48,8 @@ export function indexSnapshot({ projects }: Event) {
         byProject.set(id, project);
     }
     byRoot.set(repoRoot, project);
+    const rootKey = pathKey(repoRoot);
+    if (rootKey) byRootKey.set(rootKey, project);
     for (const pool of project.pools) {
       const match = { pool, repoRoot, projectId };
       byId.set(pool.id, match);
@@ -55,10 +58,30 @@ export function indexSnapshot({ projects }: Event) {
       if (pool.status === "dirty") dirty++;
     }
   }
-  return { byId, byPath, byOwner, byProject, byRoot, dirty, offline: false };
+  return {
+    byId,
+    byPath,
+    byOwner,
+    byProject,
+    byRoot,
+    byRootKey,
+    dirty,
+    offline: false,
+    version,
+  };
 }
 
 type Snapshot = ReturnType<typeof indexSnapshot> | null;
+
+export function findProjectByRoot(
+  snapshot: Snapshot,
+  repoRoot: string | null | undefined,
+) {
+  if (!snapshot || !repoRoot) return undefined;
+  return (
+    snapshot.byRoot.get(repoRoot) ?? snapshot.byRootKey.get(pathKey(repoRoot))
+  );
+}
 
 export function matchWorkspacePool(
   workspace: Workspace | null,
@@ -84,6 +107,7 @@ export function matchWorkspacePool(
 
 export function createPoolStore() {
   let snapshot: Snapshot = null;
+  let version = 0;
   const listeners = new Set<() => void>();
   function publish(next: Snapshot) {
     snapshot = next;
@@ -92,11 +116,11 @@ export function createPoolStore() {
   return {
     getSnapshot: () => snapshot,
     receive(event: Event) {
-      publish(indexSnapshot(event));
+      publish(indexSnapshot(event, ++version));
     },
     disconnect() {
       if (!snapshot?.offline)
-        publish({ ...indexSnapshot({ projects: [] }), offline: true });
+        publish({ ...indexSnapshot({ projects: [] }, version), offline: true });
     },
     subscribe(listener: () => void) {
       listeners.add(listener);

@@ -7,35 +7,65 @@ import type { Reconciler } from "./reconciler";
 
 type Listener = (event: { projects: ProjectPoolSummaryDto[] }) => Promise<void>;
 export class Watch {
-  private listeners = new Set<Listener>();
+  private subscribers = new Map<Listener, { paseo: Paseo; stop: () => void }>();
   private timer?: ReturnType<typeof setTimeout>;
   private running = false;
   private pending = false;
-  private paseo?: Paseo;
   constructor(private core: Reconciler) {}
-  subscribe(paseo: Paseo, push: Listener) {
-    this.paseo = paseo;
-    this.listeners.add(push);
-    this.changed();
-    return () => {
-      this.listeners.delete(push);
-      if (!this.listeners.size) this.stop();
+  subscribe(paseo: Paseo, push: Listener, signal?: AbortSignal) {
+    if (signal?.aborted) return () => {};
+    let closed = false;
+    const stop = () => {
+      if (closed) return;
+      closed = true;
+      signal?.removeEventListener("abort", stop);
+      if (this.subscribers.delete(push) && !this.subscribers.size) this.stop();
     };
+    this.subscribers.set(push, { paseo, stop });
+    signal?.addEventListener("abort", stop, { once: true });
+    this.changed();
+    return stop;
   }
   stop() {
     clearTimeout(this.timer);
-    this.listeners.clear();
-    this.paseo = undefined;
+    this.timer = undefined;
+    const entries = [...this.subscribers.values()];
+    this.subscribers.clear();
+    for (const { stop } of entries) stop();
   }
   changed = () => {
-    if (!this.listeners.size) return;
+    if (!this.subscribers.size) return;
     clearTimeout(this.timer);
+    this.timer = undefined;
     if (this.running) {
       this.pending = true;
       return;
     }
     void this.refresh();
   };
+  private async fetchSnapshot(): Promise<ProjectPoolSummaryDto[] | null> {
+    const tried = new Set<Paseo>();
+    let lastError: unknown;
+    for (;;) {
+      let candidate: Paseo | undefined;
+      for (const { paseo } of this.subscribers.values()) {
+        if (!tried.has(paseo)) {
+          candidate = paseo;
+          break;
+        }
+      }
+      if (!candidate) {
+        if (!tried.size) return null;
+        throw lastError;
+      }
+      tried.add(candidate);
+      try {
+        return await this.snapshot(candidate);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+  }
   private async snapshot(paseo: Paseo) {
     const configs = await this.core.store.list();
     const projects: ProjectPoolSummaryDto[] = [];
@@ -89,18 +119,18 @@ export class Watch {
   private async refresh(previous?: ProjectPoolSummaryDto[]) {
     this.running = true;
     try {
-      const projects = previous ?? (await this.snapshot(this.paseo!));
-      if (!this.listeners.size || this.pending) return;
+      const projects = previous ?? (await this.fetchSnapshot());
+      if (!projects || !this.subscribers.size || this.pending) return;
       const leased = projects.flatMap((p) =>
         p.pools.filter((pool) => pool.status === "leased"),
       );
       const changed = await refreshBuilds(leased);
       if (!this.pending && (!previous || changed))
         await Promise.allSettled(
-          [...this.listeners].map((push) => push({ projects })),
+          [...this.subscribers.keys()].map((push) => push({ projects })),
         );
       // The periodic probe only needs process data. Claims without owners also need a TTL check.
-      if (this.listeners.size && leased.length)
+      if (this.subscribers.size && leased.length)
         this.timer = setTimeout(() => {
           if (
             leased.some(
@@ -110,8 +140,14 @@ export class Watch {
             this.changed();
           else void this.refresh(projects);
         }, 3000);
-    } catch {
-      if (this.listeners.size) this.timer = setTimeout(this.changed, 3000);
+    } catch (error) {
+      if (this.subscribers.size) {
+        console.warn(
+          "[worktree-pool] watch refresh failed:",
+          error instanceof Error ? error.message : String(error),
+        );
+        this.timer = setTimeout(this.changed, 3000);
+      }
     } finally {
       this.running = false;
       if (this.pending) {

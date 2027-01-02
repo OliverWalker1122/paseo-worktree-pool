@@ -31,6 +31,7 @@ import {
   reordered,
   shortBase,
   statusTone,
+  resolveLiveProject,
   resolveProject,
   managerSelection,
 } from "./presentation";
@@ -224,10 +225,16 @@ function ProjectManager({
     from: number;
     to: number;
   } | null>(null);
+  const watchVersion = useRef(0);
+  watchVersion.current = usePools((snapshot) => snapshot?.version ?? 0);
   const query = useQuery({
     queryKey: ["worktree-pool", host.id, "project", projectId],
     enabled: !!projectId,
-    queryFn: () => read({ projectId, includeDiskSize: true }),
+    queryFn: async () => {
+      const baseVersion = watchVersion.current;
+      const data = await read({ projectId, includeDiskSize: true });
+      return { ...data, watchVersion: baseVersion };
+    },
     retry: false,
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
@@ -244,13 +251,17 @@ function ProjectManager({
     wasOffline.current = offline;
   }, [offline]);
   // An existing subscription can paint the rows before the initial disk RPC returns.
-  const live = usePools((snapshot) => {
-    if (!snapshot || snapshot.offline) return undefined;
-    if (query.data?.repoRoot)
-      return snapshot.byRoot.get(query.data.repoRoot) ?? null;
-    if (query.isPending) return snapshot.byProject.get(projectId);
-    return undefined;
-  });
+  const live = usePools((snapshot) =>
+    resolveLiveProject(
+      snapshot,
+      {
+        repoRoot: query.data?.repoRoot,
+        watchVersion: query.data?.watchVersion,
+        isPending: query.isPending,
+      },
+      projectId,
+    ),
+  );
   const root = query.data?.repoRoot ?? live?.repoRoot;
   const config = live === undefined ? query.data?.config : live;
   const source = (live === undefined ? query.data?.pools : live?.pools) ?? [];

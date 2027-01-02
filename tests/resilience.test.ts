@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
@@ -433,4 +433,184 @@ test("discard_and_release tolerates unremovable empty dirs, rethrows when untrac
     confirmDiscard: true,
   });
   assert.equal((await state()).status, "free");
+});
+
+test("multi-client watch survives later subscriber disconnect, abort signal and ended call scopes", async (t) => {
+  const { root, pool, core, paseo } = await fixture(t);
+  const timer = t.mock.method(globalThis, "setTimeout");
+  const scoped = (disposed: () => boolean) =>
+    ({
+      projects: {
+        list: async () => {
+          if (disposed()) throw Error("Plugin call scope ended");
+          return paseo.projects.list();
+        },
+      },
+      workspaces: {
+        list: async (input: Parameters<typeof paseo.workspaces.list>[0]) => {
+          if (disposed()) throw Error("Plugin call scope ended");
+          return paseo.workspaces.list(input);
+        },
+      },
+    }) as unknown as typeof paseo;
+
+  let desktopClosed = false;
+  let mobileClosed = false;
+  let tabletClosed = false;
+  const desktopPaseo = scoped(() => desktopClosed);
+  const mobilePaseo = scoped(() => mobileClosed);
+  const tabletPaseo = scoped(() => tabletClosed);
+
+  const watch = new Watch(core);
+  const desktopEvents: ProjectPoolSummaryDto[][] = [];
+  let waitDesktop!: (projects: ProjectPoolSummaryDto[]) => void;
+  const nextDesktop = () =>
+    new Promise<ProjectPoolSummaryDto[]>((resolve) => {
+      waitDesktop = resolve;
+    });
+
+  // 1. Desktop subscribes first, then mobile subscribes and disconnects via cleanup.
+  const first = nextDesktop();
+  const stopDesktop = watch.subscribe(desktopPaseo, async (data) => {
+    const parsed = poolWatch.event.parse(data).projects;
+    desktopEvents.push(parsed);
+    waitDesktop?.(parsed);
+  });
+  t.after(stopDesktop);
+  assert.equal((await first)[0].pools[0].status, "free");
+
+  let stopMobile!: () => void;
+  const mobileReady = new Promise<void>((resolve) => {
+    stopMobile = watch.subscribe(mobilePaseo, async () => resolve());
+  });
+  t.after(stopMobile);
+  await mobileReady;
+  mobileClosed = true;
+  stopMobile();
+
+  await writeFile(join(pool.path, "from-desktop"), "dirty");
+  const afterMobileLeave = nextDesktop();
+  watch.changed();
+  assert.equal((await afterMobileLeave)[0].pools[0].status, "dirty");
+
+  // 2. Tablet subscribes with AbortSignal; abort removes it and disposes its scope.
+  const tabletController = new AbortController();
+  const tabletReady = new Promise<void>((resolve) => {
+    watch.subscribe(
+      tabletPaseo,
+      async () => resolve(),
+      tabletController.signal,
+    );
+  });
+  await tabletReady;
+  tabletClosed = true;
+  tabletController.abort();
+
+  await rm(join(pool.path, "from-desktop"));
+  const afterTabletAbort = nextDesktop();
+  watch.changed();
+  assert.equal((await afterTabletAbort)[0].pools[0].status, "free");
+
+  // 3. Even if the FIRST subscriber's scope dies before its cleanup runs, watch fails over
+  // immediately to another live subscriber without stalling on the 3s retry timer.
+  const backupEvents: ProjectPoolSummaryDto[][] = [];
+  let waitBackup!: (projects: ProjectPoolSummaryDto[]) => void;
+  const nextBackup = () =>
+    new Promise<ProjectPoolSummaryDto[]>((resolve) => {
+      waitBackup = resolve;
+    });
+  const backupInitial = nextBackup();
+  const stopBackup = watch.subscribe(paseo, async (data) => {
+    const parsed = poolWatch.event.parse(data).projects;
+    backupEvents.push(parsed);
+    waitBackup?.(parsed);
+  });
+  t.after(stopBackup);
+  await backupInitial;
+
+  desktopClosed = true;
+  await writeFile(join(pool.path, "failover"), "dirty");
+  const afterFailover = nextBackup();
+  watch.changed();
+  assert.equal((await afterFailover)[0].pools[0].status, "dirty");
+  assert.equal(
+    timer.mock.calls.filter((c) => c.arguments[1] === 3000).length,
+    0,
+  );
+  assert.ok(desktopEvents.length >= 3);
+  assert.ok(backupEvents.length >= 2);
+  await rm(join(pool.path, "failover"));
+  assert.equal((await core.store.get(root)).pools.length, 1);
+});
+
+test("detached automatic cache cleanup uses long-lived background client after hook scope ends", async (t) => {
+  const { root, pool, core, paseo, policy } = await fixture(t);
+  let scopedClosed = false;
+  const scopedPaseo = {
+    projects: {
+      list: async () => {
+        if (scopedClosed) throw Error("Plugin call scope ended");
+        return paseo.projects.list();
+      },
+    },
+    workspaces: {
+      list: async (input: Parameters<typeof paseo.workspaces.list>[0]) => {
+        if (scopedClosed) throw Error("Plugin call scope ended");
+        return paseo.workspaces.list(input);
+      },
+    },
+  } as unknown as typeof paseo;
+
+  const cacheDir = join(pool.path, ".next/cache");
+  const cacheFile = join(cacheDir, "item");
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(cacheFile, "x".repeat(16 * 1024));
+  const old = new Date(Date.now() - 3 * 86400_000);
+  await utimes(cacheFile, old, old);
+  await utimes(cacheDir, old, old);
+
+  let waitingCleanup = false;
+  let cleanedResolve!: () => void;
+  const cleaned = new Promise<void>((resolve) => {
+    cleanedResolve = resolve;
+  });
+  const hooks = new Hooks(
+    core,
+    async () => ({
+      ...policy,
+      autoCleanBuildArtifacts: true,
+      autoCleanSizeThresholdGb: 1 / (1024 * 1024),
+      autoCleanMaxAgeDays: 1,
+    }),
+    { send: async () => ({ status: "deduplicated" }) },
+    () => {
+      if (waitingCleanup) cleanedResolve();
+    },
+    undefined,
+    paseo,
+  );
+
+  const req = await hooks.before(
+    { source: { kind: "worktree", cwd: root }, metadata: {} },
+    scopedPaseo,
+  );
+  assert.ok(req);
+  const workspace = {
+    id: "w",
+    projectId: "test",
+    name: "w",
+    cwd: req.source.path,
+    archivedAt: null,
+    untrusted: false,
+    metadata: req.metadata,
+  };
+  await hooks.created(workspace, scopedPaseo);
+  await hooks.archived(workspace, scopedPaseo);
+  // Immediately dispose the hook-scoped client once archived() returns.
+  scopedClosed = true;
+  waitingCleanup = true;
+  await cleaned;
+  // Let the post-cleanup watermark measurement finish before test teardown deletes tmp.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await exists(cacheFile), false);
 });
